@@ -26,10 +26,14 @@
   <ItemGroup>
     <Compile Include="..\Shared\LinearTime.cs" Link="Shared\LinearTime.cs" />
     <Compile Include="..\Shared\TestAssembly.cs" Link="Shared\TestAssembly.cs" />
+    <Compile Include="..\Shared\TestPe.cs" Link="Shared\TestPe.cs" />
+    <Compile Include="..\Shared\TestResources.cs" Link="Shared\TestResources.cs" />
     <!-- An invented program in the form in which ilspycmd writes it; read by the tests, not compiled -->
     <Compile Remove="Samples\**" />
     <Content Include="Samples\**" CopyToOutputDirectory="PreserveNewest" />
-    <!-- Its example of a draft is applied to this program -->
+    <!-- Its examples of a draft are applied to invented programs -->
     <Content Include="..\..\agents\spec-writer.md" Link="Docs\spec-writer.md" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="..\..\agents\spec-critic.md" Link="Docs\spec-critic.md" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="..\..\agents\lead-investigator.md" Link="Docs\lead-investigator.md" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

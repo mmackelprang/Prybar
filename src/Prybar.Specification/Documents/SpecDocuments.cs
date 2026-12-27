@@ -16,6 +16,7 @@ public static class SpecDocuments
             Spec = input.Spec with { Program = Words(input.Spec.Program), Facts = [.. input.Spec.Facts.Select(Fact)], Entries = [.. input.Spec.Entries.Select(Entry)], Notes = [.. input.Spec.Notes.Select(Words)] },
             Entries = [.. input.Entries.Select(e => e with { Entry = Entry(e.Entry), DecisionReason = Maybe(e.DecisionReason), OwnerText = Maybe(e.OwnerText), OriginalText = Maybe(e.OriginalText), CorrectionDoubt = Doubt(e.CorrectionDoubt), DecisionDoubt = Doubt(e.DecisionDoubt) })],
             EarlierQuestions = [.. input.EarlierQuestions.Select(e => e with { Entry = Entry(e.Entry), OwnerText = Maybe(e.OwnerText) })],
+            MenuSeparators = [.. input.MenuSeparators.Select(s => s with { Value = Found(s.Value) })],
             Knowledge = redactor.Redact(input.Knowledge),
         };
         // Once more over the whole document: a stored secret can also be put together from two texts.

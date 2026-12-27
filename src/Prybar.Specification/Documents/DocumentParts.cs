@@ -20,9 +20,17 @@ public sealed record DocumentInput(string Title, AppSpec Spec, IReadOnlyList<Eff
     /// <summary>Questions that are retired, with the answers of the owner, from <see cref="EffectiveSpec.EarlierQuestions"/>.</summary>
     public IReadOnlyList<EffectiveEntry> EarlierQuestions { get; init; } = [];
 
+    /// <summary>The lines between the commands of menus, which are in the copies and are no facts, from <see cref="EvidenceCopies.MenuSeparatorsAsync"/>.</summary>
+    public IReadOnlyList<MenuSeparator> MenuSeparators { get; init; } = [];
+
     /// <summary>The name of the project, for commands that can be copied.</summary>
     public string? Project { get; init; }
 }
+
+/// <param name="File">The copy, in the folder <c>spec/evidence</c>.</param>
+/// <param name="Line">Its line there.</param>
+/// <param name="Value">What the line says, with the menus around it.</param>
+public sealed record MenuSeparator(string File, int Line, string Value);
 
 /// <summary>
 /// Writes what the documents have in common. The reader is the owner of the program and may be no developer, so every
@@ -41,6 +49,10 @@ internal sealed partial class DocumentParts
     private const string NotGiven = "The value, or a part of it, is not given here, because it or another value in its lines can be a credential.";
 
     private const int MaxQuote = 300;
+
+    /// <summary>How many spaces in a row stay in running text. More are no mistake in writing, and could move what follows.</summary>
+    private const int MaxSpaces = 16;
+    private static readonly char[] LineBreaks = ['\r', '\n', '\v', '\f', '\u0085', '\u2028', '\u2029'];
     private const int ShownIds = 5;
     private const int ShownPlaces = 3;
     private const int ShownNotes = 10;
@@ -61,10 +73,14 @@ internal sealed partial class DocumentParts
             _facts.TryAdd(fact.Id, fact);
         foreach (var entry in input.Entries)
             _entries.TryAdd(entry.Entry.Id, entry);
+        Native = EvidenceCopies.ProgramOf(input.Knowledge) is { Kind: AppFileKind.Native } program ? program : null;
         Questions = [.. OwnerRun.InOrder(input.Entries.Select(e => e.Entry).Where(e => e.Kind == EntryKind.Question)).Select(q => _entries[q.Id])];
     }
 
     public DocumentInput Input { get; }
+
+    /// <summary>The results for a program in C or C++; null for a .NET program, and when there are no results.</summary>
+    public NativeBinaryInfo? Native { get; }
 
     /// <summary>The most important ones first.</summary>
     public IReadOnlyList<EffectiveEntry> Questions { get; }
@@ -111,10 +127,87 @@ internal sealed partial class DocumentParts
 
     /// <summary>
     /// A text of an agent, whole, but without its line breaks: with them it could look like lines that Prybar writes, such as
-    /// an answer of the owner. Many spaces in a row, which could push what follows into a line of its own, become one. The
-    /// words of the owner go through <see cref="Quoted"/>.
+    /// an answer of the owner. Its spaces stay as they are. Between quotation or code marks they can matter, and Markdown shows
+    /// one where several stand, so such a part is written as code. Elsewhere, many of them could push what follows into a line
+    /// of its own and become one. The words of the owner go through <see cref="Quoted"/>.
     /// </summary>
-    public string Text(string? text) => Whole(ManySpaces().Replace((text ?? "").ReplaceLineEndings(" ").Replace('\v', ' '), " "));
+    public string Text(string? text)
+    {
+        // The spaces around a line break belong to the lines and not to the text, except between quotation marks.
+        var whole = JoinLines((text ?? "").Split(LineBreaks));
+        var line = NativeFacts.Redact(whole);
+        CiteAll(line);
+        // A secret is only recognized in the joined text, so the line breaks are only looked at when there is none.
+        var broken = string.Join(LineBreak, (text ?? "").Split(LineBreaks));
+        if (line == whole && NativeFacts.Redact(broken) == broken)
+            line = broken;
+        // Each part stands as one sign in the text around it while that is escaped. A text can hold such a sign itself.
+        var signs = Enumerable.Range('\uE000', '\uF8FF' - '\uE000' + 1).Select(c => (char)c).Where(c => !line.Contains(c, StringComparison.Ordinal)).GetEnumerator();
+        var parts = new Dictionary<char, string>();
+        line = (HasMarksBehindBackslashes(line) ? QuotedPartWithoutEscapes() : QuotedPart()).Replace(line, part =>
+        {
+            var quoted = ManyBreaks().Replace(part.Value, " ");
+            if (!ManySpaces().IsMatch(quoted) && !quoted.Contains('\t', StringComparison.Ordinal) || !signs.MoveNext())
+                return quoted;
+            parts[signs.Current] = CodeWithSpaces(quoted);
+            return signs.Current.ToString();
+        });
+        line = JoinLines(line.Split(LineBreak));
+        line = ManySpaces().Replace(line, spaces => spaces.Length <= MaxSpaces && !spaces.ValueSpan.ContainsAnyExcept(' ') ? spaces.Value : " ");
+        var prose = WithoutFormula(NativeFacts.AllProse(line));
+        return prose.Length == 0 ? "(empty)" : parts.Count == 0 ? prose : string.Concat(prose.Select(c => parts.TryGetValue(c, out var code) ? code : c.ToString()));
+    }
+
+    /// <summary>Stands for every kind of line break until the parts between quotation marks are found.</summary>
+    private const char LineBreak = '\u2028';
+
+    private static string JoinLines(IEnumerable<string> lines) => string.Join(' ', lines.Select(l => l.Trim()).Where(l => l.Length > 0));
+
+    /// <summary>
+    /// Whether the backslash before a quotation mark belongs to the text, as at the end of a folder. Then the marks only
+    /// make pairs when these are counted too.
+    /// </summary>
+    private static bool HasMarksBehindBackslashes(string line) => line.Count(c => c == '"') % 2 == 0 && EscapedMark().Count(line) % 2 == 1;
+
+    [GeneratedRegex(@"(?<!\\)(?:\\\\)*\\""", RegexOptions.CultureInvariant)]
+    private static partial Regex EscapedMark();
+
+    [GeneratedRegex("\u2028+", RegexOptions.CultureInvariant)]
+    private static partial Regex ManyBreaks();
+
+    /// <summary>The text as code, with every space. The marks around it are more than any in it, so that it cannot end there.</summary>
+    private static string CodeWithSpaces(string text)
+    {
+        var marks = new string('`', 1 + Backticks().Matches(text).Select(m => m.Length).DefaultIfEmpty().Max());
+        var room = text[0] == '`' || text[^1] == '`' ? " " : ""; // Markdown leaves one space at each end out.
+        return marks + room + string.Join('\t', text.Split('\t').Select(t => NativeFacts.OneLine(t, int.MaxValue))) + room + marks;
+    }
+
+    [GeneratedRegex("`+", RegexOptions.CultureInvariant)]
+    private static partial Regex Backticks();
+
+    /// <summary>A text with its quotation or code marks. The sign inside a word, as in "it's", is none. The limit keeps the search short when a text has many marks and no pairs.</summary>
+    [GeneratedRegex(Folder + "|" + EscapedQuotes + "|" + OtherQuotes, RegexOptions.CultureInvariant | RegexOptions.Singleline)]
+    private static partial Regex QuotedPart();
+
+    [GeneratedRegex(PlainQuotes + "|" + OtherQuotes, RegexOptions.CultureInvariant | RegexOptions.Singleline)]
+    private static partial Regex QuotedPartWithoutEscapes();
+
+    /// <summary>A folder that ends with a backslash, whose last mark is no part of the text.</summary>
+    private const string Folder = """
+        "(?:[A-Za-z]:|\\)\\(?>[^"]{0,2000})(?<=\\)"(?=[\s.,;:)\]]|\z)
+        """;
+    private const string EscapedQuotes = """
+        "(?>(?:\\.|[^"\\]){0,2000})"
+        """;
+    private const string PlainQuotes = """
+        "[^"]{0,2000}"
+        """;
+
+    /// <summary>Markdown lets a code span begin with several marks, and it ends with as many.</summary>
+    private const string OtherQuotes = """
+        (?<!`)(?<marks>(?>`+)).{0,2000}?(?<!`)\k<marks>(?!`)|“[^”]{0,2000}”|„[^“”]{0,2000}[“”]|«[^»]{0,2000}»|(?<![\p{L}\p{N}])(?:'[^']{0,2000}'|‘[^’]{0,2000}’)(?![\p{L}\p{N}])
+        """;
 
     /// <summary>
     /// Two or more signs that show nothing: spaces of every kind, those without a width, and letters that are only blank. A
@@ -160,12 +253,6 @@ internal sealed partial class DocumentParts
             _cited.Add(id);
     }
 
-    private string Whole(string text)
-    {
-        CiteAll(text);
-        return WithoutFormula(NativeFacts.AllProse(text)) is { Length: > 0 } prose ? prose : "(empty)";
-    }
-
     /// <summary>The same, ready for another sentence after it.</summary>
     public string Sentence(string? text) => Text(text) is var prose && prose.TrimEnd('"', '\'', ')', '”', '»') is [.., '.' or '!' or '?' or ':' or '…'] ? prose : prose + ".";
 
@@ -176,15 +263,37 @@ internal sealed partial class DocumentParts
 
     public static string Code(string text) => NativeFacts.Code(text, MaxQuote) is var code && code.StartsWith('`') ? code : WithoutFormula(code);
 
+    private const char ShownBreak = '\u21B5';
+    private const char ShownTab = '\u21E5';
+
+    /// <summary>
+    /// A text of a native program with every blank, because a new version has to show the same one. What a code span would show
+    /// as a space has a sign of its own; <see cref="BlanksOf"/> explains it.
+    /// </summary>
+    public static string Exactly(string text)
+    {
+        // Hidden before the signs change the text, because a line break can end a secret.
+        var line = NativeFacts.OneLine(NativeFacts.Redact(text).ReplaceLineEndings("\n").Replace('\n', ShownBreak).Replace('\t', ShownTab), MaxQuote);
+        if (line.Length == 0)
+            return "(empty)";
+        if (line.Contains('`', StringComparison.Ordinal))
+            return CodeWithSpaces(line);
+        // Of a space at both ends, Markdown leaves one at each out.
+        return line[0] == ' ' && line[^1] == ' ' && line.AsSpan().ContainsAnyExcept(' ') ? $"` {line} `" : $"`{line}`";
+    }
+
+    /// <summary>A sentence about the signs in <see cref="Exactly"/>; empty when none of the facts needs one.</summary>
+    public static string BlanksOf(IEnumerable<SpecFact> facts) => facts.Any(f => f.Value.AsSpan().ContainsAny('\r', '\n', '\t')) ? $" In a text, `{ShownBreak}` stands for a line break and `{ShownTab}` for a tab." : "";
+
     public static string Id(string id) => Prose(id);
 
     /// <summary>An entry in a list or a sentence.</summary>
     public string Name(EffectiveEntry entry) => $"{Id(entry.Entry.Id)} ({Text(entry.Entry.Title)}){Mark(entry)}";
 
     /// <summary>What stands next to a title when the notice of <see cref="MayBeOld"/> is not below it; empty for most entries. A title states something too.</summary>
-    public static string Mark(EffectiveEntry entry) => entry.Review is null ? "" : $" ({NotCompared})";
+    public static string Mark(EffectiveEntry entry) => entry.Review is null ? "" : $" ({NotCompared(entry.Review)})";
 
-    private const string NotCompared = "not yet compared with the changed code";
+    private static string NotCompared(EntryReview review) => $"not yet compared with the changed {EntryReviews.ToCompare(EntryReviews.BehindOf([review]))}";
 
     /// <summary>The entries with these ids. One that does not exist is named all the same.</summary>
     public string Names(IEnumerable<string> ids) => string.Join(", ", ids.Distinct(StringComparer.Ordinal).Select(id => Find(id) is { } entry ? Name(entry) : $"{Id(id)} (does not exist)"));
@@ -347,15 +456,20 @@ internal sealed partial class DocumentParts
             if (entry.Entry.Certainty == Certainty.Confirmed && !Answers(entry).Any())
                 Paragraph("This is stored as confirmed, but there are no words of yours about it.");
         }
-        // Of a corrected, inferred or concluded entry, the reason is above.
-        if (entry.OwnerText is null && !string.IsNullOrWhiteSpace(entry.Entry.Reason) && entry.Entry.Certainty != Certainty.Inferred && !IsConcluded(entry))
-            Paragraph($"Note: {Text(entry.Entry.Reason)}");
+        Note(entry);
         if (entry.OwnerText is null)
             MayBeOld(entry);
         AnswersBehind(entry);
     }
 
-    /// <summary>Says that the code behind a statement changed and nobody compared the statement with it yet.</summary>
+    /// <summary>The reason of an entry that needs none, which can name what is still open. Of a corrected, inferred or concluded entry, it stands elsewhere.</summary>
+    public void Note(EffectiveEntry entry)
+    {
+        if (entry.OwnerText is null && !string.IsNullOrWhiteSpace(entry.Entry.Reason) && entry.Entry.Certainty != Certainty.Inferred && !IsConcluded(entry))
+            Paragraph($"Note: {Text(entry.Entry.Reason)}");
+    }
+
+    /// <summary>Says that something behind a statement changed and nobody compared the statement with it yet.</summary>
     public void MayBeOld(EffectiveEntry entry)
     {
         if (OldBecause(entry) is { } because)
@@ -368,9 +482,10 @@ internal sealed partial class DocumentParts
         if (entry.Review is null)
             return null;
         var why = EntryReviews.Describe(entry.Review, "", Code);
-        return entry.Entry.Kind == EntryKind.Question ? $"**This may no longer be true.** {why} This question was {NotCompared}."
-            : entry.OwnerText is null ? $"**This may no longer be true.** {why} This statement was {NotCompared}."
-            : $"**Look at this again.** {why} Your words, and what was drafted before them, were {NotCompared}.";
+        var notCompared = NotCompared(entry.Review);
+        return entry.Entry.Kind == EntryKind.Question ? $"**This may no longer be true.** {why} This question was {notCompared}."
+            : entry.OwnerText is null ? $"**This may no longer be true.** {why} This statement was {notCompared}."
+            : $"**Look at this again.** {why} Your words, and what was drafted before them, were {notCompared}.";
     }
 
     /// <summary>The words of the owner that an entry rests on, so that the reader sees what an agent made of them.</summary>
@@ -389,7 +504,7 @@ internal sealed partial class DocumentParts
         // The earlier text is one of an agent. With a quotation mark of its own, what follows would look like words of Prybar.
         var why = doubt.Describe(Input.Spec, id => _facts.ContainsKey(id) ? Cite(id) : EntryRules.IdsIn(id).Any() ? Id(id) : Code(id), text => Text(text).Replace('"', '\'').Replace('“', '\'').Replace('”', '\''));
         var id = IdForCommand(doubt.Entry);
-        var first = doubt.IsNotCompared ? " Let the agent compare the statement with the changed code first." : "";
+        var first = doubt.IsNotCompared ? $" Let the agent compare the statement with the changed {EntryReviews.ToCompare(doubt.Behind)} first." : "";
         Paragraph($"**Is this still right?** {why}{first} To say so, give your {doubt.Said} again: {InlineCommand(doubt.Said == EntryReviews.Correction ? $"spec correct {id} \"<what is right>\"" : $"spec decide {id} <keep, change or drop>")}");
     }
 
@@ -409,6 +524,9 @@ internal sealed partial class DocumentParts
 
     // ── Facts ────────────────────────────────────────────────────────────────
 
+    /// <summary>The facts from the resources of the files, by the name of the copy that holds them.</summary>
+    public ILookup<string, SpecFact> Resources() => Facts(FactKind.Text).Where(f => ResourceFacts.IsOne(f.File)).ToLookup(f => f.File[ResourceFacts.FolderOf(f.File).Length..], StringComparer.Ordinal);
+
     public string Cite(string id)
     {
         _cited.Add(id);
@@ -427,7 +545,7 @@ internal sealed partial class DocumentParts
         {
             var places = same.Select(f => f.Subject).Distinct(StringComparer.Ordinal).ToList();
             var lines = same.Sum(FactMerger.LinesOf);
-            yield return $"{Cite(same)}: {Code(same[0].Value)} {(lines > 1 ? $"at {lines} places, " : "")}in {string.Join(", ", places.Take(ShownPlaces).Select(PlaceOf))}{(places.Count > ShownPlaces ? $" and {places.Count - ShownPlaces} more" : "")}";
+            yield return $"{Cite(same)}: {(Native is null ? Code(same[0].Value) : Exactly(same[0].Value))} {(lines > 1 ? $"at {lines} places, " : "")}in {string.Join(", ", places.Take(ShownPlaces).Select(PlaceOf))}{(places.Count > ShownPlaces ? $" and {places.Count - ShownPlaces} more" : "")}";
         }
         if (groups.Count > shown)
             yield return $"{groups.Count - shown} more are in spec/spec.json.";
@@ -464,7 +582,7 @@ internal sealed partial class DocumentParts
             Paragraph($"Answered with \"not known\": {string.Join(", ", notKnown.Select(Name))}. A new version still needs {(notKnown.Count == 1 ? "this answer" : "these answers")} from somebody else, or a decision without {(notKnown.Count == 1 ? "it" : "them")}.");
         var old = Questions.Where(q => IsNotKnown(q) && q.Review is not null).ToList();
         if (old.Count > 0)
-            Paragraph($"Answered with \"not known\", but the code behind {(old.Count == 1 ? "it" : "them")} changed: {string.Join(", ", old.Select(Name))}. It can be that nobody needs {(old.Count == 1 ? "this answer" : "these answers")} any more.");
+            Paragraph($"Answered with \"not known\", but {(EntryReviews.BehindOf(old.Select(q => q.Review!)) == ChangedBehind.Code ? "the code" : "something")} behind {(old.Count == 1 ? "it" : "them")} changed: {string.Join(", ", old.Select(Name))}. It can be that nobody needs {(old.Count == 1 ? "this answer" : "these answers")} any more.");
         var unknown = Input.Entries.Where(e => e.Entry.Kind != EntryKind.Question && Label(e) == Unknown).ToList();
         if (unknown.Count > 0)
             Paragraph($"Not established: {string.Join(", ", unknown.Select(Name))}.");
@@ -481,29 +599,67 @@ internal sealed partial class DocumentParts
         Paragraph("Nobody started the program for this document. What happens when it runs, what a user sees and how fast it is were not looked at.");
 
         var binaries = knowledge.Binaries.Where(b => !knowledge.IsOutsideApp(b)).ToList();
-        var read = binaries.ConvertAll(b => $"the file {Code(knowledge.DisplayName(b))}{(b.SourceFolder is null ? ", without its code" : $", with its code as {Many(b.SourceFileCount, "file")} of C#. A tool made the C# from the program, so it is not the original code")}");
+        var read = binaries.ConvertAll(b => $"the file {Code(knowledge.DisplayName(b))}{(Native is not null && b.Kind == AppFileKind.Native ? FunctionsOf(b) : b.SourceFolder is null ? ", without its code" : $", with its code as {Many(b.SourceFileCount, "file")} of C#. A tool made the C# from the program, so it is not the original code")}");
         if (app?.SettingsCopy is not null)
             read.Add("the settings file of the program");
         Paragraph("What was read:");
         List(Shortened(read, ShownFiles, "knowledge/native-binaries.json"), "This is not known, because the project has no results of an analysis.");
+        if (Native is { Functions.Count: > 0 })
+        {
+            Paragraph($"The pseudocode was made from the program by {EngineOf(Native)}. It is not the original code, and it can be wrong. "
+                + (Native.DebugFile?.State == DebugFileState.Used ? "A debug file was used, which gives the names of functions and variables and tells the program's own code from that of libraries."
+                    : "No debug file was used, so the names of most functions and variables are not the original ones."));
+        }
 
         Paragraph("What was not read:");
         var others = app?.OtherFiles ?? 0;
         List([
+            // What design.md names as not read where it would stand.
+            .. Native is not null ? ["pictures, icons and other data in the resources of the files", "numbers, tables and some texts to which the code only points"] : (string[])[],
+            .. Native is not null && (app is null || EvidenceCopies.OpenAbout(knowledge).Any(EvidenceCopies.IsSettingsLike)) ? ["settings files"] : (string[])[],
+            .. Native is not null && app is null ? ["perhaps other files of the program, because the project has no list of them"] : (string[])[],
             .. Shortened([.. (app?.Files ?? []).Where(f => f.AnalyzedAs is null && !(app!.SettingsCopy is not null && f.NotAnalyzedReason == AppInventory.SettingsReason)).Select(f => $"the file {Code(f.Path)}: {Prose(f.NotAnalyzedReason ?? "the reason is not stored")}")], ShownFiles, "knowledge/app-inventory.json"),
             .. app is { FilesNotListed: > 0 } ? [$"{Many(app.FilesNotListed, "more file")} that {(app.FilesNotListed == 1 ? "is" : "are")} only counted"] : (string[])[],
             .. others > 0 ? [$"{Many(others, "other file")} in the same folder, because nothing shows that {(others == 1 ? "it belongs" : "they belong")} to the program"] : (string[])[],
         ], app is null ? "This is not known." : "Every file that belongs to the program was read.");
+        if (Native is not null && app is { FilesNotListed: 0 } && others == 0 && app.Files.All(f => f.AnalyzedAs is not null) && !EvidenceCopies.OpenAbout(knowledge).Any())
+            Paragraph("Apart from these parts, every file that belongs to the program was read.");
+        if (Native is not null)
+            Paragraph("Prybar did not look for the arguments of the program, for tables and database commands, or for an exit code that `main` gives back.");
 
         List([
             .. knowledge.Problems.Select(p => $"**Incomplete:** {Prose(p)}"),
             .. knowledge.Unfinished is { } unfinished ? [$"**Incomplete:** {Prose(unfinished)}"] : (string[])[],
-            .. Shortened([.. binaries.SelectMany(b => b.Limitations.Select(l => $"About {Code(knowledge.DisplayName(b))}: {Prose(l)}"))], ShownNotes, "knowledge/native-binaries.json"),
+            .. Shortened([.. binaries.SelectMany(b => b.Limitations.Select(l => $"About {Code(knowledge.DisplayName(b))}: {Prose(LimitationOf(b, l))}"))], ShownNotes, "knowledge/native-binaries.json"),
         ]);
 
         Unused();
         Hidden();
     }
+
+    /// <summary>What is missing in the results of the analysis can be in the copies, on which the document rests.</summary>
+    private string LimitationOf(NativeBinaryInfo binary, string limitation) => Native is null || limitation != NativeKnowledge.CallsNotStored || binary.Functions.All(f => f.Pseudocode is null) ? limitation
+        : "Callers and callees were read from the pseudocode of zword, so a call through a pointer, or one that zword did not recognize, is not among them. Texts come from there too, and some can be missing.";
+
+    /// <summary>How much of a native file is in the evidence, by the same rules as the copies.</summary>
+    private static string FunctionsOf(NativeBinaryInfo binary)
+    {
+        if (binary.Functions.Count == 0)
+            return ", without its code";
+        var own = PseudocodeCopies.OwnNames(binary.Functions);
+        var left = binary.Functions.Select(f => PseudocodeCopies.WhyNotCopied(f, own)).OfType<string>().CountBy(r => r, StringComparer.Ordinal).ToDictionary(StringComparer.Ordinal);
+        var notStored = (binary.FunctionTotal ?? 0) - binary.Functions.Count;
+        List<string> notRead =
+        [
+            .. left.TryGetValue(PseudocodeCopies.LibraryCode, out var library) ? [$"{Many(library, "function")} of a library"] : (string[])[],
+            .. left.TryGetValue(PseudocodeCopies.Stub, out var stubs) ? [$"{Many(stubs, "stub")}, which only {(stubs == 1 ? "jumps" : "jump")} to another function"] : (string[])[],
+            .. left.TryGetValue(PseudocodeCopies.NoPseudocode, out var without) ? [$"{Many(without, "function")} of which the engine gave no pseudocode"] : (string[])[],
+            .. notStored > 0 ? [$"{Many(notStored, "function")} that {(notStored == 1 ? "was" : "were")} found but not stored"] : (string[])[],
+        ];
+        return $": {Many(binary.Functions.Count - left.Values.Sum(), "function")} as pseudocode{(notRead.Count == 0 ? "" : $". Not read: {string.Join(", ", notRead)}")}";
+    }
+
+    private static string EngineOf(NativeBinaryInfo binary) => PseudocodeCopies.Program.EngineOf(binary) is var engine && engine == "ghidra" ? "Ghidra" : engine;
 
     private void Unused()
     {

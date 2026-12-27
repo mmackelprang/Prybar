@@ -9,7 +9,8 @@ namespace Prybar.Cli.Commands;
 
 /// <summary>
 /// What <c>prybar native analyze --program</c> adds to an application run: the files of one program instead of a whole
-/// folder, and a copy of its settings file. That file is data: it is copied and hashed, and never interpreted here.
+/// folder, and a copy of the settings file of a .NET program. That file is data: it is copied and hashed, and never
+/// interpreted here.
 /// </summary>
 internal sealed class NativeProgram
 {
@@ -19,7 +20,12 @@ internal sealed class NativeProgram
     private const string SettingsFolder = "native/settings/";
     private const string Selection = "The program was named when the analysis was started. The other files are the assemblies that it refers to, directly or through others, as far as they lie next to it, and the files with which it starts and its settings.";
 
+    private const string NativeSelection = "The program was named when the analysis was started. The other files are the libraries that it imports, directly or through others, as far as they lie next to it, and files with its name that can hold settings. What a .NET library among them refers to was not looked for.";
+
     private readonly ProgramFileSet _set;
+
+    /// <summary>Null for a .NET program.</summary>
+    private readonly NativeProgramFileSet? _native;
     private readonly string _given;
     private readonly int _otherFiles;
     private byte[]? _settings;
@@ -35,9 +41,19 @@ internal sealed class NativeProgram
             - (set.SettingsFile is null ? 0 : 1) - (set.SecondSettingsFile is null ? 0 : 1));
     }
 
+    private NativeProgram(string folder, string given, NativeProgramFileSet native)
+        : this(folder, given, new ProgramFileSet(native.Program, native.Files, null, native.Missing))
+    {
+        _native = native;
+        _otherFiles = Math.Max(0, _otherFiles - native.RuntimeFiles.Count - native.SettingsLike.Count - (native.DebugFile is null ? 0 : 1));
+    }
+
     public string Folder { get; }
 
-    /// <exception cref="CliException">The file is not there, cannot be read or is no .NET program.</exception>
+    /// <summary>Machine code for Windows, so its rules can only be read in pseudocode.</summary>
+    public bool IsNative => _native is not null;
+
+    /// <exception cref="CliException">The file is not there, cannot be read or is no program for Windows.</exception>
     public static NativeProgram Find(FileInfo file)
     {
         if (Directory.Exists(file.FullName))
@@ -50,15 +66,41 @@ internal sealed class NativeProgram
         {
             var path = file.ResolveLinkTarget(returnFinalTarget: true)?.FullName ?? file.FullName;
             var folder = NativeAppRun.RealPath(Path.GetDirectoryName(path)!);
-            return new NativeProgram(folder, Path.GetFileName(path), ProgramFiles.Of(Path.Combine(folder, Path.GetFileName(path))));
+            var name = Path.GetFileName(path);
+            path = Path.Combine(folder, name);
+            // First, because the native starter of a .NET program stands for that program.
+            if (TryFindDotNet(path) is { } dotNet)
+                return new NativeProgram(folder, name, dotNet);
+            var native = NativeProgramFiles.Of(path);
+            using (var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+            {
+                // The native part of both is only the host of .NET, and says nothing about the program.
+                if (AppFileClassifier.PlaceOfDotNetFiles(stream) == 0)
+                    throw new CliException($"{name} only starts a .NET program. {Path.ChangeExtension(name, ".dll")} and {Path.ChangeExtension(name, ".runtimeconfig.json")} of that program must lie next to it. Nothing was analyzed.");
+                if (AppFileClassifier.IsDotNetBundle(stream))
+                    throw new CliException($"{name} is a .NET program that is packed into one file, and --program does not read those. Use --app with its folder. Nothing was analyzed.");
+            }
+            return new NativeProgram(folder, name, native);
         }
         catch (InvalidDataException ex)
         {
-            throw new CliException("--program reads .NET programs only for now. For this file use --app or --binary.", ex);
+            throw new CliException("--program reads programs for Windows. For this file use --binary.", ex);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             throw new CliException($"Cannot read {file.FullName} and the files that belong to it: {ex.Message} Nothing was analyzed or changed.", ex);
+        }
+    }
+
+    private static ProgramFileSet? TryFindDotNet(string path)
+    {
+        try
+        {
+            return ProgramFiles.Of(path);
+        }
+        catch (InvalidDataException)
+        {
+            return null;
         }
     }
 
@@ -97,6 +139,11 @@ internal sealed class NativeProgram
         var isSameFolder = Folder.Equals(earlier?.Folder, AppInventoryScanner.PathComparison);
         _earlierFolder = isSameFolder || earlier?.Program != _set.Program ? null : earlier!.Folder;
         files.AddRange(AppInventoryScanner.Describe(Folder, _set.StartFiles).Select(f => NotCode(f, "starts the program or says with which .NET and libraries it starts; not analyzed")));
+        if (_native is not null)
+        {
+            files.AddRange(AppInventoryScanner.Describe(Folder, _native.RuntimeFiles).Select(f => NotCode(f, "by its name a runtime of Visual C++, MFC or Visual Basic, or a part of Windows; not analyzed")));
+            files.AddRange(AppInventoryScanner.Describe(Folder, _native.SettingsLike).Select(f => NotCode(f, "has the name of the program and can hold its settings; not copied and not read")));
+        }
         if (_set.SecondSettingsFile is not null)
             files.AddRange(AppInventoryScanner.Describe(Folder, [_set.SecondSettingsFile]).Select(f => NotCode(f, "second settings file of the program, not copied and not read")));
         if (_set.SettingsFile is not null)
@@ -177,11 +224,20 @@ internal sealed class NativeProgram
     public AppInventory Complete(AppInventory inventory) => inventory with
     {
         Program = _set.Program,
-        MainSelection = Selection,
+        MainSelection = IsNative ? NativeSelection : Selection,
         OtherFiles = _otherFiles,
         SettingsCopy = _settingsCopy,
         SettingsSha256 = _settingsSha256,
     };
+
+    /// <summary>Adds what is known about the program and cannot be seen in the result of its analysis.</summary>
+    public NativeBinaryInfo AddLimitations(NativeBinaryInfo info, AppFile file) =>
+        _native is { IsVisualBasic: true } && file.Path == _set.Program && !info.Limitations.Contains(NativeProgramFiles.VisualBasicLimitation)
+            ? info with { Limitations = [.. info.Limitations, NativeProgramFiles.VisualBasicLimitation] } : info;
+
+    /// <summary>What to say when no engine can make pseudocode in this run, or null.</summary>
+    public string? WhyNoSpecification(NativeEngineSelection selection) => IsNative && selection.Zword is null && selection.GhidraLauncher is null
+        ? $"Note: A specification of {_set.Program} needs zword or Ghidra, which make the pseudocode, and this run uses neither. `prybar doctor` says whether they are installed." : null;
 
     public string Describe()
     {
@@ -192,24 +248,49 @@ internal sealed class NativeProgram
         if (_earlierFolder is not null)
             lines.Add($"The earlier results were made from {_set.Program} in {_earlierFolder}.");
         if (_set.Assemblies.Count > 1)
-            lines.Add($"It refers to these files next to it: {Some(_set.Assemblies.Skip(1).ToList())}.");
+            lines.Add($"It {(IsNative ? "imports" : "refers to")} these files next to it: {Some(_set.Assemblies.Skip(1).ToList())}.");
+        if (_native is { UnreadImports.Count: > 0 })
+            lines.Add($"The lists of libraries in these files could not be read completely, so own libraries can be missing here: {Some(_native.UnreadImports)}.");
+        if (_native is { RuntimeFiles.Count: > 0 })
+            lines.Add($"By their names, these files next to it are runtimes of Visual C++, MFC or Visual Basic, or parts of Windows, so they are not analyzed: {Some(_native.RuntimeFiles)}.");
         if (_set.MissingReferences.Count > 0)
             lines.Add($"It also needs these, for which no file that fits lies next to it: {Some(_set.MissingReferences)}.");
-        lines.Add(_set.SettingsFile is null ? "No settings file was found." : $"Settings file: {_set.SettingsFile}{(_settingsProblem is null ? string.Empty : $" ({_settingsProblem})")}.");
+        if (_native is { SettingsLike.Count: > 0 })
+            lines.Add($"These files have its name and can hold its settings. They are not read: {Some(_native.SettingsLike)}.");
+        else
+            lines.Add(_set.SettingsFile is null ? "No settings file was found." : $"Settings file: {_set.SettingsFile}{(_settingsProblem is null ? string.Empty : $" ({_settingsProblem})")}.");
         if (_set.SecondSettingsFile is not null)
             lines.Add($"There is a second settings file: {_set.SecondSettingsFile} was not copied. The program can use both.");
-        return string.Join(Environment.NewLine, lines);
+        // A name from a file can hold a line break, and the caller keeps the lines.
+        return string.Join(Environment.NewLine, lines.Select(l => TerminalText.Escape(l)));
     }
 
-    /// <summary>Questions about what belongs to the program and was not read: id, what it is about, question, next step.</summary>
-    public IEnumerable<(string Id, string Context, string Question, string Action)> Questions()
+    /// <summary>
+    /// Questions about what belongs to the program and was not read: id, what it is about, question, next step. The
+    /// question is one line, with control characters of names written out, because it is stored and shown in many places.
+    /// </summary>
+    public IEnumerable<(string Id, string Context, string Question, string Action)> Questions() =>
+        FindQuestions().Select(q => q with { Question = TerminalText.Escape(q.Question) });
+
+    private IEnumerable<(string Id, string Context, string Question, string Action)> FindQuestions()
     {
         if (_set.MissingReferences.Count > 0)
         {
             // Another list is another question, because an open one keeps its text.
             var list = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(string.Join('\n', _set.MissingReferences))))[..8];
-            yield return ($"missing-references-{list}", "references", $"What do these assemblies do that {_set.Program} needs? No file that fits lies next to it: {Some(_set.MissingReferences)}.",
-                "Look for them where the program is installed, also in the global assembly cache of that computer. Put them next to a copy of the program and run the same command for that copy, or say in the report that they were not read. Those with names of Microsoft can also be parts of a framework that is installed there, such as ASP.NET Core.");
+            yield return (NativeKnowledge.MissingReferencesId + list, "references", $"What do these {(IsNative ? "libraries" : "assemblies")} do that {_set.Program} needs? No file that fits lies next to it: {Some(_set.MissingReferences)}.",
+                IsNative ? "Look for them where the program is installed, also in the system folders of that computer. Put them next to a copy of the program and run the same command for that copy, or say in the report that they were not read."
+                : "Look for them where the program is installed, also in the global assembly cache of that computer. Put them next to a copy of the program and run the same command for that copy, or say in the report that they were not read. Those with names of Microsoft can also be parts of a framework that is installed there, such as ASP.NET Core.");
+        }
+        if (_native is { UnreadImports.Count: > 0 })
+        {
+            yield return ("unread-imports", "imports", $"Which libraries does {_set.Program} need? The lists of libraries in these files could not be read completely, so own libraries can be missing here: {Some(_native.UnreadImports)}.",
+                "Look in the folder of the program for libraries of its own, and in the pseudocode for how they are loaded. A packed or protected program often looks like this.");
+        }
+        foreach (var file in _native?.SettingsLike ?? [])
+        {
+            yield return (NativeKnowledge.SettingsLikeId + file, file, $"Does {_set.Program} use the settings in {file}? Prybar did not read the file.",
+                "Look in the pseudocode for what reads this file. If the program uses it, read the file by hand and say in the report that Prybar did not.");
         }
         if (_set.SecondSettingsFile is not null)
         {

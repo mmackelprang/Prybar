@@ -14,7 +14,7 @@ prybar doctor
 prybar native analyze --project <project>
 prybar native analyze --project <project> --binary path/to/libfoo.so [--binary ...]
 prybar native analyze --project <project> --app <folder> [--max-files 25]   # whole desktop application: native, .NET and Electron files
-prybar native analyze --project <project> --program <file>   # one .NET program in a folder with unrelated ones: its own files only
+prybar native analyze --project <project> --program <file>   # one Windows program (.NET, C or C++) in a folder with unrelated ones: its own files only
 prybar native analyze --project <project> --decompile            # include pseudocode (needs zword or Ghidra)
 prybar native analyze --project <project> --engine zword|ghidra|none   # default auto: zword, else Ghidra, else static only; 32-bit Windows programs: Ghidra first, then zword
 prybar native analyze --project <project> --zword-path <path>    # when zword is not on PATH
@@ -76,7 +76,7 @@ When dispatched by the Lead Investigator:
 
 For a **desktop application**, start with `--app <folder>` instead of the Java side. Read `knowledge/app-inventory.json` first: main programs are a guess from the file layout, and files without `analyzedBy` hold code you have not seen. Say so in the report. For .NET files, start from the calls in `urls`, open the C# source at that file and line, and follow P/Invoke calls into the native libraries. For Electron files, Prybar looks only for addresses and calls, not for what the JavaScript does. An HTTP method there is an inference. For an `android` file, tell the Lead to run `prybar apk` in a project of its own. Then follow the main program's imports into the application's own libraries, and finish with `prybar export native-report`. Its redaction is best effort, so read the result for secrets. A second `--app` run replaces the first; use another project for another application.
 
-For **one .NET program that the owner wants to understand or rebuild**, use `--program <file>`, run `prybar spec facts`, and hand over to the Lead. The rules of the program are the work of the Spec Writer (`agents/spec-writer.md`), which reads only `spec/`. Report what was not read: assemblies that are missing, and whether ilspycmd wrote the source.
+For **one Windows program (.NET, C or C++) that the owner wants to understand or rebuild**, use `--program <file>`, run `prybar spec facts`, and hand over to the Lead. The rules of the program are the work of the Spec Writer (`agents/spec-writer.md`), which reads only `spec/`. Report what was not read: assemblies or libraries that are missing, whether ilspycmd wrote the source, and for a program in C or C++ which engine wrote the pseudocode, whether a debug file was used, and how many functions are own, library and unknown.
 
 ## Evidence Discipline
 

@@ -4,6 +4,7 @@ using Prybar.Core.Models;
 using Prybar.Export;
 using Prybar.Native;
 using Prybar.Specification.Documents;
+using Prybar.Tests.Probes;
 using static Prybar.Specification.Tests.SpecFolder;
 
 namespace Prybar.Specification.Tests;
@@ -271,6 +272,73 @@ public sealed partial class DocumentTests
 
         Prd(spec).Should().Contain("Up to 10\u00a0000 orders, 注文\u3000毎朝, a\\[U+200B\\]b and \\[U+200D\\]c.");
     }
+
+    // ── Spaces ───────────────────────────────────────────────────────────────
+
+    /// <summary>All four documents of a specification in which every text of an entry is this one.</summary>
+    private static IReadOnlyList<(string Name, string Content)> WithText(string text) => Safe(Input(Valid with
+    {
+        Entries = [.. Valid.Entries.Select(e => e with { Title = text, Text = text, Reason = text, NoTestReason = text, Given = text, When = text, Then = text, WhyItMatters = text, ProposedAnswer = text, ExpectedFrom = text })],
+    }));
+
+    /// <summary>Who builds a new version copies the text from here, and one space less is another file or message.</summary>
+    [Theory]
+    [InlineData("""It writes "%03d  %s  %5.1f bar\n" to the file.""", """It writes `"%03d  %s  %5.1f bar\n"` to the file.""")]
+    [InlineData("""It shows "Done.  " and "  Ready" now.""", """It shows `"Done.  "` and `"  Ready"` now.""")]
+    [InlineData("""It shows " Done. " and " Ready" now.""", """It shows " Done. " and " Ready" now.""")]
+    [InlineData("It shows “a  b” or „c  d“ or «e  f» or 'g  h', and it's  one.", "It shows `“a  b”` or `„c  d“` or `«e  f»` or `'g  h'`, and it's  one.")]
+    [InlineData("It writes `%s  %s` and ` a  `.", "It writes `` `%s  %s` `` and `` ` a  ` ``.")]
+    [InlineData("It writes \"a`b  c``d\" then.", "It writes ```\"a`b  c``d\"``` then.")]
+    [InlineData("It writes \"a\tb\" then.", "It writes `\"a\tb\"` then.")]
+    [InlineData("It costs \"$5  or  *less*\" and $6.", "It costs `\"$5  or  *less*\"` and \\$6.")]
+    [InlineData("First.  Second,   and more.", "First.  Second,   and more.")]
+    [InlineData("""It reads "C:\valves\" and writes "a  b" there.""", """It reads "C:\valves\\" and writes `"a  b"` there.""")]
+    [InlineData("""It reads "C:\my  valves\" and "D:\old  ones\", then more.""", """It reads `"C:\my  valves\"` and `"D:\old  ones\"`, then more.""")]
+    [InlineData("""It reads "valves\" and writes "a  b" there.""", """It reads "valves\\" and writes `"a  b"` there.""")]
+    [InlineData("""It shows "say \"a  b\" now" then.""", """It shows `"say \"a  b\" now"` then.""")]
+    [InlineData("It writes ``a  b`` and `` c`d  e `` then.", "It writes ``` ``a  b`` ``` and ``` `` c`d  e `` ``` then.")]
+    [InlineData("It shows \"Done. \r\n  Ready\" now. \n  And more.", "It shows `\"Done.    Ready\"` now. And more.")]
+    [InlineData("It shows \"Done.\n\nReady\" now.", "It shows \"Done. Ready\" now.")]
+    public void Spaces_stay_as_they_are_in_the_specification(string text, string shown)
+    {
+        foreach (var (name, content) in WithText(text))
+            content.Should().Contain(shown, name).And.NotContain("U+");
+    }
+
+    [Theory]
+    [InlineData("It shows \"Done.  Your")]
+    [InlineData("It shows Done.\"  \" \" ")]
+    [InlineData("\"  ")]
+    [InlineData("\uE000 \"a  b\" \uE001")]
+    public void No_sign_is_lost_where_quotation_marks_do_not_fit(string text)
+    {
+        ArgumentNullException.ThrowIfNull(text);
+        foreach (var (name, content) in WithText(text))
+            content.Replace("\\", "", StringComparison.Ordinal).Replace("`", "", StringComparison.Ordinal).Should().Contain(text.Trim(), name);
+    }
+
+    /// <summary>What an agent puts between quotation marks is code then, which no words of Prybar or the owner are.</summary>
+    [Fact]
+    public void Many_spaces_between_quotation_marks_cannot_look_like_words_of_Prybar()
+    {
+        var spaces = new string('\u00a0', 300);
+        foreach (var (name, content) in WithText($"\"It is deleted.{spaces}*confirmed by you*\" and\n\"a \n b  c\""))
+        {
+            content.Should().Contain($"`\"It is deleted.{spaces}*confirmed by you*\"`", name).And.Contain("`\"a   b  c\"`", name);
+            CodeSpan().Replace(WithoutBlocks(content), "").Should().NotContain(spaces, name);
+        }
+    }
+
+    [Theory]
+    [InlineData("„")]
+    [InlineData("\"\\")]
+    [InlineData(" '")]
+    [InlineData("\"a  b\" ")]
+    [InlineData("`")]
+    [InlineData("`` ` ")]
+    [InlineData("\"C:\\")]
+    [InlineData("\n \"")]
+    public void A_text_with_many_quotation_marks_is_written_in_linear_time(string part) => LinearTime.Check($"{part}", text => new DocumentParts(Input(Valid)).Text(text));
 
     [Fact]
     public void Words_of_the_owner_keep_their_lines_and_cannot_leave_their_quotation()

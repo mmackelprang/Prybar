@@ -555,7 +555,7 @@ The Lead Investigator operates autonomously. When given a target, it drives the 
 6. Generates smart client prompt
 7. Dispatches API Expert for predictions
 
-**From one old .NET program** (see [Use Case 6](#use-case-6-writing-a-prd-and-design-document-for-an-old-program)):
+**From one old Windows program (.NET, C or C++)** (see [Use Case 6](#use-case-6-writing-a-prd-and-design-document-for-an-old-program)):
 1. Creates the project, reads the program and collects the facts
 2. Dispatches the Spec Writer, then the Spec Critic, at most three rounds
 3. Asks you what the files do not answer
@@ -835,7 +835,8 @@ Origin: own code (its source file is not one of the compiler or an SDK; it can b
 - The signature is partly inferred. Names like `param_1` are Ghidra's, and `undefined` stands for a type that it does not know.
 - `name made up by the engine` stands behind the name when nothing names the function. Such a name says nothing about its purpose. Look for functions by the texts that they use instead: `prybar native search`.
 - In a debug build, calls often go through a stub with the same name. Prybar shows the function itself, names its stubs and says who calls them. When a stub can also belong to another function of the same name, Prybar names it without its callers. Pass the address of the stub to see them.
-- The Native tab of the dashboard and the client prompt do not show origin, signature and source file yet.
+- `Handed over by` names functions that do not call this one, but give its address to Windows, a library or another function, such as the procedure of a window or a thread. Ghidra alone leaves out many of these functions. Prybar adds them to its working copy, never to your file. When some are still missing, a limitation of the program gives the number of places.
+- The client prompt has the program's own functions first and only counts library functions. It and the Native tab of the dashboard do not show origin, signature and source file yet.
 
 **Do not share the project folder.** For the source of a function, results hold only the name of the file, never its folder. But a text inside the program can be a path, the cache in `native/work/cache/` can hold the full source paths, `knowledge/` holds the path of the program on your computer, and the copy of the debug file has them too. Such a path can name a person or a customer. To pass on results, export the report and read it first.
 
@@ -881,8 +882,9 @@ Three take part. Prybar collects facts and checks quotes. Two AI agents in Claud
 **You need**
 
 - a Prybar that knows `prybar spec`. If it says that the command is unknown, install it again from the current source
-- a .NET program, an `.exe` or `.dll`. Other programs are not possible yet (see [What This Cannot Do](#what-this-cannot-do))
-- [ilspycmd](https://github.com/icsharpcode/ILSpy), which makes readable code from the program: `dotnet tool install --global ilspycmd`. `prybar doctor` shows whether it is there. Without it, the documents have no rules
+- a program for Windows, an `.exe` or `.dll`: one for .NET, or one in C or C++. The steps below show a .NET program. Most is the same for the others; [Programs in C and C++](#programs-in-c-and-c) shows the whole way for them. When you do not know which kind yours is, do step 2: `Analyzing 1 .NET file` or `1 native file` tells
+- for a .NET program: [ilspycmd](https://github.com/icsharpcode/ILSpy), which makes readable code from the program: `dotnet tool install --global ilspycmd`. `prybar doctor` shows whether it is there. Without it, the documents have no rules
+- for a program in C or C++: [Ghidra](#set-up-ghidra) or [zword](https://github.com/sai2fast/zword)
 - Claude Code, started in the folder of the Prybar repository, because the instructions for the agents are there. Run the `prybar` commands in the same folder
 
 ### Step 1: Create a Project
@@ -919,7 +921,9 @@ Tell Claude Code:
 
 > Write the specification of the project shop-fill. Follow "Starting from one old program" in agents/lead-investigator.md.
 
-The writer (`agents/spec-writer.md`) reads the facts and the code, and drafts the features, rules, design, tests and questions. The critic (`agents/spec-critic.md`) did not write any of it. It follows the program by itself, and looks for statements that are wrong and for behavior that is missing. This goes back and forth until the critic has nothing left to say, at most three times. Then you are told what is still open.
+The writer (`agents/spec-writer.md`) reads the facts and the code, and drafts the features, rules, design, tests and questions. The critic (`agents/spec-critic.md`) did not write any of it. It follows the program by itself, and looks for statements that are wrong and for behavior that is missing. This goes back and forth until no statement is known to be wrong and nothing important is open, at most three times. Then you are told what is still open. The documents of step 6 are there already, because the critic compares them with the code; write them again after your answers.
+
+Expect a few questions that the code raises and cannot answer, such as whether another program uses a library that belongs to yours, what the program at the other end of a connection sends, or whether two values are treated differently on purpose.
 
 To see one statement with the lines of the program that it rests on, name its id:
 
@@ -1012,17 +1016,17 @@ prybar spec facts --project shop-fill
 What did not change keeps its id, and your answers stay. The output says what is different:
 
 - **The code that changed, is new or is gone,** by the names of its parts, such as `Program.Load`. Prybar compares the readable code of both builds. Comments, spaces and line breaks do not count.
-- **Statements and tests that may no longer be true,** because the code behind them changed. They stay in the documents with this remark, and `prybar spec check` warns about each one, until an agent compared it with the code and sent it again. What you say does not end this.
+- **Statements and tests that may no longer be true,** because the code behind them changed, or a menu, dialog, shortcut key or text that they describe. They stay in the documents with this remark, and `prybar spec check` warns about each one, until an agent compared it with the program and sent it again. What you say does not end this.
 - **Statements that are perhaps not true any more,** because the code behind them calls something that changed. This is only a hint for the agent. `prybar spec check` does not repeat it.
 - **New facts,** with their ids. Something new can make an old statement false, too.
 - **Statements whose evidence is gone** (the first 40; `prybar spec check --project shop-fill` shows all of them).
 - **What you said and have to look at again:** answers, decisions and corrections, because something behind them changed.
 
-Then tell Claude Code to bring the specification up to date (step 4), answer (step 5) and export (step 6). **Keep this order.** Until the agent compared a statement with the changed code, it can be false. You can decide about it or correct it all the same, and your words are stored. But a decision says what you want and does not make the statement true, and nobody compared a correction with the changed code yet: the remark stays until the agent has worked. The agent cannot change your correction. When the code says something else, it asks you a question about it. The documents in `output/` describe the earlier build until you export again.
+Then tell Claude Code to bring the specification up to date (step 4), answer (step 5) and export (step 6). **Keep this order.** Until the agent compared a statement with what changed, it can be false. You can decide about it or correct it all the same, and your words are stored. But a decision says what you want and does not make the statement true, and nobody compared a correction with what changed yet: the remark stays until the agent has worked. The agent cannot change your correction. When the program does something else, it asks you a question about it. The documents in `output/` describe the earlier build until the agents have worked on the new one.
 
 `prybar spec questions --project shop-fill` shows your earlier words and why you are asked again. **When they are still right, give them again:** the same answer, correction or decision confirms it for the new build. A decision is asked again when the statement that you decided about has another text now, and it shows the earlier one. A correction is never replaced by an agent. When yours is not right any more, correct it again. A question that you answered can be about something that the new build does not do any more. An agent can then take the question back or ask another one. The old question and your answer stay in `questions.md` under "Earlier questions".
 
-When you run `prybar spec facts` again for the same program, it shows once more what the last new build changed in the code.
+When you run `prybar spec facts` again for the same program, it shows once more what the last new build changed.
 
 When the program file is the same and only Prybar was updated, the output says that Prybar reads the program differently now. That is no change of your program.
 
@@ -1044,11 +1048,92 @@ prybar spec answer --from shop-fill --project shop-fill-2
 
 This copies the answers to questions with exactly the same text, and replaces none. Questions with an id or a hidden value in them are not copied, because they can mean something else there. The answers were given about another program, so read the list that is printed.
 
+### Programs in C and C++
+
+There is no way back from such a program to readable source. Ghidra or zword makes **pseudocode** instead: text that looks like C and says roughly what the program does. It can be wrong, and without a debug file nearly nothing in it has a name. The documents are still worth a lot, but expect more questions and fewer certain statements than for a .NET program.
+
+**The best help that you can give is the debug file** (PDB), which was made together with the program. With it, functions have their real names, and Prybar can tell most code of the program from code of libraries. Look for it as [Use Case 5](#programs-in-c-and-c-use-the-debug-file) describes, and put it beside the program **before you run `spec facts` for the first time**. When it comes later, functions get other names and other code, and most facts of the agents would be lost.
+
+**1. Copy the program into a folder of its own,** with the libraries, the settings files and the debug file that belong to it. Always do that for a program in a system folder of Windows, such as `C:\Windows\System32`: hundreds of files there have nothing to do with it.
+
+**2. Create a project and read the program:**
+
+```bash
+prybar project create --name valve-panel --url file://valve-panel --target-type desktop --display-name "ValvePanel"
+prybar native analyze --project valve-panel --program D:/tools/ValvePanel/ValvePanel.exe
+```
+
+The pseudocode is always made, so `--decompile` is not needed. This can take some minutes. Look at the output:
+
+- `Pe x86 32-bit` or `Pe x86_64 64-bit` says which kind of program it is. For 32 bits, Ghidra is used when it is there. For 64 bits, zword is used, which reads no debug file. When you have the debug file of a 64-bit program, add `--engine ghidra`.
+- `debug file: ValvePanel.pdb, used for names, types and source files` should be there when you have one.
+- `120 (9 own, 80 library, 31 unknown)` counts the functions. Without a debug file, nearly all are unknown.
+
+**3. Collect the facts:**
+
+```bash
+prybar spec facts --project valve-panel
+```
+
+Prybar finds what the program asks of Windows (files, the registry, pipes, the network, other programs), the messages that it shows, its exit codes, other texts, its menus, dialogs and shortcut keys, the order of the calls in `main`, the libraries that it needs and that are not a part of Windows, and whether it is a console program or one with windows. The copies of the pseudocode are in `spec/evidence/pseudocode/`, one file for each function. The function with which the C library starts the program is there too, although it is not the program's own; the line `origin` in its file says so. "What was left out, and why" names what could not be read, libraries that were not found, and files that look like settings. `questions.md` names them later too, and says what you can do. When you have such a library, put it beside the program and do step 2 again.
+
+**4. Let the agents write.** Tell Claude Code:
+
+> Write the specification of the project valve-panel. Follow "Starting from one old program" in agents/lead-investigator.md.
+
+**5. Answer the questions and write the documents,** as in steps 5 and 6 above:
+
+```bash
+prybar spec questions --project valve-panel
+prybar spec answer QUE-1 "The other program is the control of the valves." --project valve-panel
+prybar export spec --project valve-panel
+```
+
+`design.md` has three parts that a .NET program does not have in this form: "Menus, dialogs and shortcut keys", "What it uses of Windows", and "Platform" with the libraries. When it names a runtime of Visual C++, that has to be installed on each computer on which the program runs. Its Overview names the compiler when a library that the program needs belongs to one, such as `MSVCR100.dll`. That is a conclusion from a name and no proof.
+
+**What to know about these documents:**
+
+- **Nothing from pseudocode is called "observed".** The strongest label is "from code, not seen running", also for a message. The words of a menu or dialog can be "observed", because they stand in the file.
+- **Menus, dialogs, shortcut keys and texts come from the resources of the program** and of its own libraries. The copies are in `spec/evidence/resources/<program>/`: `menus.txt`, `dialogs.txt`, `shortcuts.txt` and `texts.txt`, with one item in each line, such as `menu 101 (0x65): "&File" > "&Open...\tCtrl+O", command 40001 (0x9c41)`. The number of the command is the one that the code handles. `&` stands before the letter that opens the command with the keyboard. The language is named when there are several. A fact names it only when it is not the main one, and the main one stays the same when a new version of the program gets another language. A text or dialog with a number that MFC, a library of Microsoft, uses for its own is marked: it can come from MFC. Of each file, at most 500 lines are facts, and those that were facts before come first; "What was left out, and why" says when there are more, when something is damaged, and which other resources there are, such as icons and pictures. What the program builds in its code while it runs is not among them, and neither is what is in a separate file for a language (`.mui`).
+- **Limits, tables and some texts are not visible.** The code often only points to the place where a number lies. The agents then ask you.
+- **Without a debug file, the start of the program has no name.** Prybar finds it when the start function of the C library clearly calls it as the main function. It knows this start function by its name, or by what it calls when `entry` calls it. It names the main function under "What was left out, and why". When the call is not certain, it says that the start was not found.
+- **The tool can lose a value.** Prybar names two signs of it in the same place: the value that the program returns is used, but the pseudocode of the main function returns nothing, which can also be true; or a function stores a number or the result of `GetLastError` that nothing reads afterwards by its name. The second one can also mean that a call reads the value through the address of a neighbor. What the program or that function gives back can then differ from what the pseudocode shows. Ask someone who knows the program, or try it out.
+- **Some errors and exit codes can belong to the compiler or a library.** `design.md` lists those apart. Without a debug file, that is all of them.
+- **Coverage in each document** names what was not read or not looked for, such as pictures, icons and the arguments. It names settings files when there is one that looks like that.
+- **A text with several spaces in a row** is shown as code, `like  this`, because a document would otherwise show only one of them.
+- **A program in Visual Basic 5 or 6** is recognized, but most of its rules are not in the pseudocode.
+- **A password can stand in the evidence.** Prybar hides it where a function of Windows takes it directly, as in `LogonUserA(user, domain, "...")`, where a text is formatted or stored under the name of a password, and where a password that it found this way stands again. Many others are not recognized, for example one that
+  - the program compares with what the user types
+  - stands in a command line, such as `net use ... /user:panel`
+  - is put into a text without a telling name, as in `"%s/%s@plant"`
+  - comes through a variable, a pointer, a structure or another call, or is put together from parts
+  - belongs to a function of another library or of the program itself
+  - only stands in the texts, menus or dialogs of the resources
+
+  This list is not complete. **Read `spec/spec.json`, the files in `spec/evidence/pseudocode/` and `spec/evidence/resources/`, and the documents before you share them.**
+
+**After a new build,** do steps 2 to 5 again. [After a New Build of the Program](#after-a-new-build-of-the-program) applies here too, with functions in the place of methods, and these differences:
+
+- **Keep the debug file of every build.** Without one, about half of the quotes that the agents had chosen were lost with each new build in a test (45 to 71 percent, measured with an invented program and a quote on nearly every line). The agents then have to find these places again. With a debug file, hardly any were lost.
+- **Check important limits yourself.** Numbers and tables that the code only points to, and texts that Prybar cannot read, are not compared. Menus, dialogs, shortcut keys and texts from the resources are, and the output names those that changed. This starts with the second build that this version of Prybar reads. A limit can have changed without any sign in the output.
+- **Analyze it in the same way as before.** Three things change the pseudocode although the program did not change, and each one costs nearly all facts of the agents in the functions concerned:
+
+  | What is different | What it does |
+  |-------------------|--------------|
+  | Another tool (`--engine`, or Ghidra is not found this time) | Ghidra and zword write the same code in different ways, so nothing can be compared or found again |
+  | A lower `--max-functions` | The functions over the limit are missing in the results |
+  | A debug file that comes later, or is missing this time | Functions have other names and other code |
+
+  `spec facts` stops when facts would be lost because of one of them. It changes nothing, and says which one it is and how to get back. With `--accept-missing` it goes on without these facts. They do not come back later, not even when you analyze the program in the old way again, and the agents have to find their places anew. That can be right, for example when you found the debug file at last. Do it early, while few answers rest on the facts. To go back to the state without the debug file, take the file away, and delete the folder `native/debug-files` and the file `knowledge/native-binaries.json` of the project before you analyze the program again: otherwise Prybar keeps the better result.
+- With a new version of the same tool, more functions look changed than really are.
+- When the analysis stopped at its limit, the output does not call a missing function changed. It says how many were not compared, and names the entries that rest on them.
+- Some functions cannot be told apart, because they have equal code. The output names them. Facts of the agents from there are given up, and entries on a text or call that can be in another function now are to be sent again.
+
 ### What This Cannot Do
 
-- **Only .NET programs** for now. For others, see [Use Case 5](#use-case-5-documenting-a-windows-application).
+- **Only programs for Windows** in .NET, C or C++. For Electron and others, see [Use Case 5](#use-case-5-documenting-a-windows-application).
 - **Methods that are called through reflection,** by a name that is put together while the program runs, are not recognized as called.
-- **Messages in resources** of the program are not found. The documents then lack what the program shows.
+- **Messages in resources** of a .NET program are not found. The documents then lack what the program shows.
 - **What is not in the files:** the code of database procedures, the real structure of the database, sample data and example runs. `questions.md` lists what would help.
 - **A password without a known name or form** is not hidden, for example one in the middle of a sentence.
 - **The agents can be wrong,** also after three rounds. The tests are the best proof: run them with the old program first, on a copy of the data.
@@ -1376,18 +1461,25 @@ prybar native function --project <name> --name <name|full name|0xaddress> [--bin
 
 A run removes the results and the C# source of files that are gone or changed. If the folder holds no files, none that can be read, or fewer than half of the files that were analyzed before, the run stops with exit code 1 and changes nothing: a network drive that is not connected looks the same. Pass `--accept-missing` when the files are really gone. Files in a folder that cannot be read keep their earlier results, with a remark.
 
-`--program <file>` analyzes one .NET program in a folder that can hold many unrelated ones, for example a shared `bin\Debug`:
+`--program <file>` analyzes one Windows program, for .NET or in C or C++, in a folder that can hold many unrelated ones, for example a shared `bin\Debug`. For a .NET program:
 
 ```bash
 prybar native analyze --project shopfill --program D:/tools/ShopFill.exe
 ```
 
 - Prybar reads the program and follows its references to assemblies next to it, through any number of levels. A file counts only when the name in its metadata, and its key if the reference names one, are the right ones. When the program and its libraries refer to two assemblies with the same name, such as two versions with different keys, only the one that fits the file next to the program is followed, and the other one is not named as missing. The files with which it starts (the native starter, `.runtimeconfig.json` and `.deps.json`) are listed and not analyzed. All other files in the folder are counted (`otherFiles` in the inventory) and not read.
-- For the native `.exe` that starts a current .NET program, the `.dll` with the same name is the program. Other native programs are refused; use `--app` or `--binary` for them.
+- For the native `.exe` that starts a current .NET program, the `.dll` with the same name is the program. Another native program is read as one in C or C++, see below.
 - The settings file (`ShopFill.exe.config`, or `appsettings.json` when there is no such file and `ShopFill.runtimeconfig.json` exists) is copied to `native/settings/`, up to 4 MB. The copy can hold passwords. No export contains it, and old copies stay until you delete them. When both files exist, only the first is copied, and an open question names the other.
 - References for which there is no file become an open question. Parts of .NET itself are left out. Native libraries, translations, files in subfolders, and assemblies that the program loads by a name at run time are not found.
 - A project holds one program. If it has results of another program or of a whole folder, the run stops and changes nothing. Use a project of its own, or `--accept-missing` to replace the results. `--app` stops in the same way in a project that holds one program. The same program is the file with the same name in the same folder, also as a new build, or in another folder with the same content. A file with the same name but other content in another folder is another program. The protection against missing files counts for all of them.
 - `--program` cannot be combined with `--app` or `--binary`. The other options work as with `--app`.
+
+For a program in C or C++, these points are different:
+
+- Prybar follows the import tables to the libraries next to the program, through any number of levels. Libraries of Windows, and runtimes of Visual C++, MFC and Visual Basic, are not analyzed. A library for which there is no file becomes an open question. One that the program loads by its name while it runs is not found.
+- Pseudocode is always made, as with `--decompile`.
+- Files with the name of the program and the extension `.ini`, `.cfg`, `.conf`, `.xml` or `.json` are listed, but not copied and not read. An open question names each one, and `prybar spec` shows it to the owner.
+- Without zword and Ghidra, the run says that no specification is possible.
 
 Each `--binary` file has one copy and one entry in the project:
 
@@ -1444,7 +1536,7 @@ Ghidra must be version 11.3 or later, with the Java that this version needs (see
 
 ### `prybar spec`
 
-The specification of one .NET program. [Use Case 6](#use-case-6-writing-a-prd-and-design-document-for-an-old-program) shows the way from the program to the documents.
+The specification of one Windows program, for .NET or in C or C++. [Use Case 6](#use-case-6-writing-a-prd-and-design-document-for-an-old-program) shows the way from the program to the documents.
 
 ```bash
 prybar spec facts     --project <name> [--accept-missing]
@@ -1460,11 +1552,11 @@ prybar export spec    --project <name> [--draft]
 
 | Command | What it does |
 |---|---|
-| `spec facts` | Reads facts from the results of `native analyze --program` into `spec/spec.json`, and writes redacted copies of the source and settings to `spec/evidence/`. A fact that was found before keeps its id. It stops, and changes nothing, when an assembly had C# source before and has none now; `--accept-missing` goes on and gives up the facts from its code. After a new build it compares the code with that of the build before, and names the types and members that changed, are new or are gone, the new facts, the entries and tests that may no longer be true or that lost evidence, and the answers, corrections and decisions to ask the owner about again. Entries on code that only calls a changed method are named as "perhaps". A second run for the same program shows the changes of the last new build again |
-| `spec apply` | Takes in the draft of an agent. All problems are listed at once, and a draft with any problem changes nothing. An entry that the draft leaves out is retired, except when you said something about it. The text of an entry that you answered, corrected or decided about cannot change. There is one exception: when the code behind a decision changed or a fact behind it is gone, the draft can change the text; your decision stays, and you are asked again. The format is in `agents/spec-writer.md`. With `--update`, facts and entries that the draft does not name stay as they are, and its list `remove` names ids to retire; what you said something about cannot be removed. The output names each entry and fact that changed, with what was changed or dropped, and says when only the order of the entries changed. `--ids` shows all other lists in full, also that of the new ids, and not only the first 40 of each |
+| `spec facts` | Reads facts from the results of `native analyze --program` into `spec/spec.json`, and writes redacted copies of the source, or of the pseudocode of a program in C or C++, of its menus, dialogs, shortcut keys and texts, and of the settings to `spec/evidence/`. A fact that was found before keeps its id. It stops, and changes nothing, when an assembly had C# source before and has none now, or a function with facts its pseudocode, or when facts would be gone only because another engine, a lower `--max-functions` or a debug file changed the pseudocode; `--accept-missing` goes on and gives up the facts from its code. After a new build it compares the code with that of the build before, and names the types and members, or functions, that changed, are new or are gone, the menus, dialogs, shortcut keys and texts that changed, the new facts, the entries and tests that may no longer be true or that lost evidence, and the answers, corrections and decisions to ask the owner about again. Entries on code that only calls something that changed are named as "perhaps". A second run for the same program shows the changes of the last new build again |
+| `spec apply` | Takes in the draft of an agent. All problems are listed at once, and a draft with any problem changes nothing. An entry that the draft leaves out is retired, except when you said something about it. The text of an entry that you answered, corrected or decided about cannot change. There is one exception: when something behind a decision changed or a fact behind it is gone, the draft can change the text; your decision stays, and you are asked again. The format is in `agents/spec-writer.md`. With `--update`, facts and entries that the draft does not name stay as they are, and its list `remove` names ids to retire; what you said something about cannot be removed. The output names each entry and fact that changed, with what was changed or dropped, and says when only the order of the entries changed. `--ids` shows all other lists in full, also that of the new ids, and not only the first 40 of each |
 | `spec show` | Prints facts and entries, each entry with the lines of the program that it rests on and what you said about it. With ids, only these; with `--facts` or `--entries`, only one of the two. Credentials are hidden, and nothing is changed |
-| `spec check` | Compares the specification with the copies in `spec/evidence/` and changes nothing. Exits with 1 when there is an error. After a new build it warns about each entry whose code changed and that nobody sent again since then. `--all` names every fact that no entry uses |
-| `spec questions` | Shows the open questions, most important first, and the decisions and corrections to look at again after a new build. It says when the agent has to compare texts with the changed code first. `--all` also shows the answered ones |
+| `spec check` | Compares the specification with the copies in `spec/evidence/` and changes nothing. Exits with 1 when there is an error. After a new build it warns about each entry behind which something changed and that nobody sent again since then. `--all` names every fact that no entry uses |
+| `spec questions` | Shows the open questions, most important first, and the decisions and corrections to look at again after a new build. It says when the agent has to compare texts with what changed first. `--all` also shows the answered ones |
 | `spec answer` | Stores your answer. An earlier one is replaced and shown. `--from` copies the answers of another project to questions with the same text and replaces none |
 | `spec correct` | Stores what is right instead of the text of a feature, requirement, design entry or test |
 | `spec decide` | Stores what a new version does with a requirement. `change` needs the text of what you want instead. `undecided` takes the decision back. The same answer, correction or decision again confirms it for a new build |
@@ -1602,7 +1694,7 @@ Without `--project`: interactive menu-driven wizard (capture, analyze, export). 
     spec/                      <- specification of one program
       spec.json                <- facts, features, requirements, design, tests, questions; written by Prybar
       answers.json             <- your answers, corrections and decisions, exactly as given; NOT redacted
-      evidence/                <- copies of source and settings with credentials hidden
+      evidence/                <- copies of source or pseudocode, menus and dialogs, and settings, with credentials hidden
     spec-draft.json            <- last draft of the Spec Writer
     investigation.log          <- append-only agent activity log
 ```
@@ -1682,6 +1774,7 @@ Names, JSON structure and types stay, and schemas are inferred from the real val
 - what follows a mistake in JSON, such as `NaN`, is read as text too, so lists of tokens and objects with cookies can stay visible there
 - in XML, a value that comes before the element with its name
 - in the **Native** tab, `set("X-Api-Key", "x")` and `csrf = "x"` in pseudocode
+- in pseudocode, a password that a function of Windows gets through a variable, a pointer or another call such as `Decode("x")`, one that is compared, and one in a command line. Hidden is one that stands directly in the call of a function for which Prybar knows the parameter, such as `InternetConnectA` and `LogonUserW`, behind the name of a password in a format, or in a call that stores it in the registry under such a name. In the native report, in `prybar native search` and in `prybar native function`, the same text stays visible in another function. In `spec/evidence/` it is hidden there too
 - names in other languages than English
 - a hash of 32, 40, 56, 64, 96 or 128 hex digits, or a GUID, in a path: these are nearly always ids
 - in `.env.prybar` files that you write by hand, a value of the form `json:"..."` is read as JSON. Use `prybar secrets set` for a secret that begins like that

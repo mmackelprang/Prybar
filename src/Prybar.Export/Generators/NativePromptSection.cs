@@ -54,6 +54,7 @@ public static class NativePromptSection
 
             var binaries = knowledge.Binaries.DistinctBy(b => b.Sha256).ToList();
             Limitations(binaries);
+            Count("functions, which are library code", binaries.Sum(b => b.Functions.Count(IsLibrary)), binaries.Sum(b => b.Functions.Count));
             if (knowledge.Inventory is { } app)
             {
                 var withoutCode = app.Files.Count(f => f.Kind is AppFileKind.Other);
@@ -78,8 +79,8 @@ public static class NativePromptSection
             }
             for (var i = 0; i < binaries.Count; i++)
             {
-                var texts = NativeFacts.NotableStrings(binaries[i]);
-                var stored = binaries[i].Functions.SelectMany(f => f.ReferencedStrings).Distinct(StringComparer.Ordinal).Count();
+                var texts = NativeFacts.NotableStrings(WithoutLibrary(binaries[i]));
+                var stored = WithoutLibrary(binaries[i]).Functions.SelectMany(f => f.ReferencedStrings).Distinct(StringComparer.Ordinal).Count();
                 Count("short or unreadable texts that functions refer to", stored - texts.Count, stored - texts.Count);
                 if (texts.Count > 0)
                     Add("text lists", $"File {i + 1}: texts that functions refer to", Block(texts, 30, t => t, "readable texts", FileLine(binaries[i]), t => NativeFacts.IsSelfDescription(t) ? MaxDescription : 300));
@@ -120,23 +121,28 @@ public static class NativePromptSection
 
         private static string RemarkOf(NativeBinaryInfo? binary) => binary is { TypeTotal: > 0 } ? ReadBundleRemark : BundleRemark;
 
+        /// <summary>Code that the compiler or an SDK brought. It says nothing about the program.</summary>
+        private static bool IsLibrary(NativeFunction function) => function.Origin == CodeOrigin.Library;
+
+        private static NativeBinaryInfo WithoutLibrary(NativeBinaryInfo binary) => binary with { Functions = [.. binary.Functions.Where(f => !IsLibrary(f))] };
+
         /// <summary>The names of functions that have no pseudocode, for example because nothing was decompiled.</summary>
         private void NamesWithoutCode(NativeBinaryInfo binary, int number)
         {
             var found = binary.FunctionTotal ?? 0;
             Count("functions that the decompiler found but Prybar did not store", found - binary.Functions.Count, Math.Max(found, binary.Functions.Count));
-            var total = binary.Functions.Count(f => f.Pseudocode is null);
+            var total = binary.Functions.Count(f => f.Pseudocode is null && !IsLibrary(f));
             if (total == 0)
                 return;
-            var names = NativeFacts.NotableFunctions(binary).Where(f => f.Pseudocode is null).Take(MaxFunctionNames).ToList();
+            var names = NativeFacts.NotableFunctions(binary).Where(f => f.Pseudocode is null && !IsLibrary(f)).OrderBy(f => f.Origin == CodeOrigin.Own ? 0 : 1).Take(MaxFunctionNames).ToList();
             var lines = names.Select(f => $"{f.Name} at {f.EntryAddress}{(f.Status is null ? string.Empty : $" ({f.Status})")}");
             var shown = names.Count > 0 && Add("function lists", $"File {number}: functions without pseudocode", Lines(lines, FileLine(binary))) ? names.Count : 0;
             Count("names of functions without pseudocode", total - shown, total);
         }
 
         /// <summary>
-        /// Exported functions first, because a client can call them. Then one function per file in turn, so that a
-        /// large first file does not use up the space.
+        /// The program's own functions first, where that is known, and then exported ones, because a client can call them.
+        /// Then one function per file in turn, so that a large first file does not use up the space.
         /// </summary>
         private void Listings(List<NativeBinaryInfo> binaries)
         {
@@ -144,11 +150,11 @@ public static class NativePromptSection
                 .SelectMany(b =>
                 {
                     var exported = NativeFacts.ExportedNames(b);
-                    return NativeFacts.NotableFunctions(b).Where(f => f.Pseudocode is not null)
-                        .Select((f, rank) => (Binary: b, Function: f, Order: exported.Contains(f.Name) ? 0 : 1, Rank: rank));
+                    return NativeFacts.NotableFunctions(b).Where(f => f.Pseudocode is not null && !IsLibrary(f))
+                        .Select((f, rank) => (Binary: b, Function: f, Order: (f.Origin == CodeOrigin.Own ? 0 : 2) + (exported.Contains(f.Name) ? 0 : 1), Rank: rank));
                 })
                 .OrderBy(x => x.Order).ThenBy(x => x.Rank).ToList();
-            var parts = binaries.Sum(b => b.Functions.Count(f => f.Pseudocode is not null)) - listings.Count;
+            var parts = binaries.Sum(b => b.Functions.Count(f => f.Pseudocode is not null && !IsLibrary(f))) - listings.Count;
             Count("pseudocode listings of split-off parts and stubs", parts, parts);
 
             int shown = 0, shortened = 0;

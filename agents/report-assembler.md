@@ -17,7 +17,7 @@ prybar export narrative --session-id <guid> --output narrative.md   # Investigat
 # Native code (needs no session, only knowledge/native-binaries.json or app-inventory.json)
 prybar export native-report --project <name>                        # output/native-report.md
 
-# Specification of one .NET program (needs no session, only spec/spec.json)
+# Specification of one Windows program, .NET, C or C++ (needs no session, only spec/spec.json)
 prybar spec check --project <name>
 prybar export spec --project <name>                                 # output/prd.md, design.md, test-plan.md, questions.md
 

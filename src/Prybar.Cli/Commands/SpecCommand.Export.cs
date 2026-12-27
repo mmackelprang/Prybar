@@ -48,7 +48,8 @@ internal static partial class SpecCommand
         if (errors.Count > 0 && !isDraft)
             throw new CliException($"The specification has {Count(errors.Count, "error")}, so no document was written. Correct them, or add --draft to write the documents anyway:\n{string.Join('\n', Lines(errors))}");
 
-        var documents = SpecDocuments.Generate(new DocumentInput(config.DisplayName, spec, EffectiveSpec.Build(spec, answers), knowledge) { Problems = errors.Count, Project = project, EarlierQuestions = EffectiveSpec.EarlierQuestions(spec, answers) }, redactor);
+        var separators = await EvidenceCopies.MenuSeparatorsAsync(new SpecStore(projectDir).Folder, spec.EvidenceSha256, ct).ConfigureAwait(false);
+        var documents = SpecDocuments.Generate(new DocumentInput(config.DisplayName, spec, EffectiveSpec.Build(spec, answers), knowledge) { Problems = errors.Count, Project = project, MenuSeparators = separators, EarlierQuestions = EffectiveSpec.EarlierQuestions(spec, answers) }, redactor);
         var folder = Path.Combine(projectDir, "output");
         try
         {

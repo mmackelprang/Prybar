@@ -246,7 +246,13 @@ public static class AppFileClassifier
     ];
 
     /// <summary>Whether a native program carries .NET files inside. Reads the file once, in blocks.</summary>
-    public static bool IsDotNetBundle(Stream stream)
+    public static bool IsDotNetBundle(Stream stream) => PlaceOfDotNetFiles(stream) is > 0 and var place && place < stream.Length;
+
+    /// <summary>
+    /// The number in front of <see cref="DotNetHostMarker"/>: where the packed .NET files are, or zero when they lie next
+    /// to the host. Null for a file that is no host of a .NET program.
+    /// </summary>
+    public static long? PlaceOfDotNetFiles(Stream stream)
     {
         ArgumentNullException.ThrowIfNull(stream);
         const int Overlap = 8 + 32 - 1;
@@ -261,11 +267,11 @@ public static class AppFileClassifier
                 var block = buffer.AsSpan(0, kept + read);
                 var at = block.IndexOf(DotNetHostMarker);
                 if (at >= 8)
-                    return BinaryPrimitives.ReadInt64LittleEndian(block[(at - 8)..]) is var place && place > 0 && place < stream.Length;
+                    return BinaryPrimitives.ReadInt64LittleEndian(block[(at - 8)..]);
                 kept = Math.Min(Overlap, block.Length);
                 block[^kept..].CopyTo(buffer);
             }
-            return false;
+            return null;
         }
         finally
         {
@@ -273,7 +279,7 @@ public static class AppFileClassifier
         }
     }
 
-    private static byte[] ReadAt(Stream stream, long offset, int count)
+    internal static byte[] ReadAt(Stream stream, long offset, int count)
     {
         if (offset < 0 || offset >= stream.Length)
             return [];

@@ -327,6 +327,10 @@ internal sealed class NativeAppRun
         var over = _files.Count(f => f.Kind is AppFileKind.DotNet or AppFileKind.ElectronArchive && f.NotAnalyzedReason?.StartsWith(AppInventoryScanner.OverLimit, StringComparison.Ordinal) == true);
         if (over > 0)
             Add("over-max-files", "--max-files", $"What do {over} more .NET files or Electron archives do? They were over the limit of {_maxFiles} files of each kind.", "Run the same `prybar native analyze` command again with a higher --max-files, if they belong to the application itself.");
+        // The agents that write a specification only see what it says, so they have to be told of a library that nobody read.
+        var overNative = _program is null ? [] : _files.Where(f => f.Kind == AppFileKind.Native && f.NotAnalyzedReason?.StartsWith(AppInventoryScanner.OverLimit, StringComparison.Ordinal) == true).Select(f => f.Path).ToList();
+        if (overNative.Count > 0)
+            Add("libraries-over-max-files", "--max-files", Prybar.Core.Utilities.TerminalText.Escape($"What do these libraries of the program do? They were over the limit of {_maxFiles} files, so Prybar did not read them: {string.Join(", ", overNative.Take(40))}{(overNative.Count > 40 ? $" and {overNative.Count - 40} more" : string.Empty)}."), "Run the same `prybar native analyze` command again with a higher --max-files.");
         if (_unreadScripts.Count > 0)
             Add("electron-scripts", "scripts", $"What do {_unreadScripts.Count} scripts of the unpacked Electron application do? They could not be read, or were over the size limit.", "The files are in `knowledge/app-inventory.json`. Read them in the installed application.");
         return unknowns;

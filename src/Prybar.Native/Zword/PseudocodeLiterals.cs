@@ -68,6 +68,9 @@ internal sealed class PseudocodeLiterals(string code)
         return result.Append(code, done, code.Length - done).ToString();
     }
 
+    /// <summary>The code with a space in place of each comment. Quotes and slashes in names are no literals or comments.</summary>
+    public string WithoutComments() => ChangeAllButLiterals((part, isComment) => isComment ? " " : part);
+
     /// <summary>
     /// The code with every comment and every part between literals and comments changed. The function is told whether it
     /// gets a comment. A text that does not end, because the code was cut in it, stays to the end of its line.

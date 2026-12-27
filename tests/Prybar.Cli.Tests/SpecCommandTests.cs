@@ -344,6 +344,58 @@ public sealed class SpecCommandTests : IDisposable
     }
 
     [Fact]
+    public void Facts_without_pseudocode_are_not_said_to_be_read_differently()
+    {
+        SpecFact Fact(string id) => new() { Id = id, Kind = FactKind.Code, Subject = "main", Value = "v", Quote = "q", File = "f", Sha256 = "s", Evidence = EvidenceKind.Derivation };
+        var spec = new AppSpec { Program = "ValvePanel.exe", GoneWithoutChange = new Dictionary<string, GoneReason> { ["F-1"] = GoneReason.NoPseudocode, ["F-2"] = GoneReason.NoPseudocode } };
+
+        Describe(new FactsResult(new FactChanges(spec, [], 0, [Fact("F-1"), Fact("F-2"), Fact("F-3")]), [])).Should()
+            .Contain("Of those that are gone, 2 are from functions of which the engine gave no pseudocode this time.").And.NotContain("reads them differently");
+
+        spec = spec with { GoneWithoutChange = new Dictionary<string, GoneReason> { ["F-1"] = GoneReason.NoPseudocode, ["F-2"] = GoneReason.ReadDifferently } };
+        Describe(new FactsResult(new FactChanges(spec, [], 0, [Fact("F-1"), Fact("F-2")]), [])).Should()
+            .Contain("Of those that are gone, 1 is from functions of which").And.Contain("Of those that are gone, 1 is from files that did not change: Prybar reads them differently now.");
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(null)]
+    public void Another_engine_is_given_as_the_reason_why_nothing_was_compared(bool? isOtherEngine)
+    {
+        var build = new BuildChanges(DateTimeOffset.UnixEpoch, [], [], []) { IsNotCompared = true, IsOtherEngine = isOtherEngine };
+
+        var output = Describe(new FactsResult(new FactChanges(new AppSpec { Program = "ValvePanel.exe" }, [], 0, []), []) { HasEarlier = true, LastBuild = build });
+
+        output.Contains("another engine wrote its pseudocode", StringComparison.Ordinal).Should().Be(isOtherEngine == true);
+        output.Contains("copies of the earlier one are missing or were changed", StringComparison.Ordinal).Should().Be(isOtherEngine != true);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void New_native_build_says_what_was_not_compared_also_when_nothing_changed(bool isNewBuild)
+    {
+        const string Limit = "Not compared: numbers and tables that the code only points to, and texts that Prybar cannot read. A changed limit or message can be among them.";
+        string Of(BuildChanges build) => Describe(new FactsResult(new FactChanges(new AppSpec { Program = "ValvePanel.exe" }, [], 0, []), []) { HasEarlier = true, IsNewBuild = isNewBuild, LastBuild = build });
+
+        Of(new BuildChanges(DateTimeOffset.UnixEpoch, [], [], []) { Limit = Limit }).Should().Contain("No function was found that changed.\n" + Limit + "\n").And.NotContain("types and members");
+
+        var output = Of(new BuildChanges(DateTimeOffset.UnixEpoch, ["Open"], [], []) { Limit = Limit, ChangedFunctions = ["Open"], Unsure = [new UnsureCall("Close", ["REQ-1"]), new UnsureCall("Stop", [])], Uncertain = [new UnsureCall("Set", ["REQ-2"])] });
+        output.Should().Contain("The code of these functions changed. The engine can write unchanged code in another way, so a function can be here without a real change, library functions above all:\n  Open\n")
+            .And.Contain("These functions call a function that has exact copies in the program. Prybar cannot tell whether they still call the same copy. Look at them if the call matters.\n  Close (REQ-1)\n  Stop\n")
+            .And.Contain("The code of these functions is still in the program, but Prybar cannot tell whether it is the same function or another one with equal code. Facts of an agent from there were given up where that matters, and entries on other facts from there are to be sent again:\n  Set (REQ-2)\n").And.Contain(Limit).And.NotContain("types and members").And.NotContain("No function was found");
+
+        Of(new BuildChanges(DateTimeOffset.UnixEpoch, ["Shop.Open"], [], [])).Should().Contain("The code of these types and members changed:\n  Shop.Open\n").And.NotContain("Not compared");
+
+        Of(new BuildChanges(DateTimeOffset.UnixEpoch, ["menu 101 (0x65)"], [], []) { ChangedResources = ["menu 101 (0x65)"] }).Should().Contain("These menus, dialogs, shortcut keys and texts changed:\n  menu 101 (0x65)\n").And.NotContain("types and members");
+
+        // A native program with a library for .NET.
+        var both = Of(new BuildChanges(DateTimeOffset.UnixEpoch, ["Open", "Shop.Open"], [], []) { Limit = Limit, ChangedFunctions = ["Open"] });
+        both.Should().Contain("The code of these types and members changed:\n  Shop.Open\nThe code of these functions changed.").And.Contain("library functions above all:\n  Open\nNot compared");
+        Of(new BuildChanges(DateTimeOffset.UnixEpoch, ["Shop.Open"], [], []) { Limit = Limit }).Should().Contain("The code of these types and members changed:\n  Shop.Open\nNo function was found that changed.\n");
+    }
+
+    [Fact]
     public void Names_are_cleaned_and_many_notes_are_shortened()
     {
         var spec = new AppSpec { Program = "Shop\u001b[31m.exe", Notes = [new string('a', 1000) + "end", "b\ufeff\nc", .. Enumerable.Range(1, 20).Select(n => $"note {n}.")] };
@@ -582,6 +634,38 @@ public sealed class SpecCommandTests : IDisposable
         string Questions(params string[] ids) => string.Join('\n', SpecCommand.Describe(new OwnerQuestions([], []) { Doubts = [(doubt with { IsNotCompared = ids.Length > 0 }, "It changed.")], NotCompared = ids }, false, "demo", redactor));
         Questions("REQ-1").Should().StartWith("The code behind these changed, and nobody compared their texts with it yet, so they can be false: REQ-1. Let the agent go first (agents/spec-writer.md), and then run this command again.\n").And.Contain("When the agent compared the text with the code, decide it again");
         Questions().Should().NotContain("Let the agent").And.Contain("Decide it again");
+    }
+
+    [Fact]
+    public void What_changed_in_menus_and_texts_is_not_called_code()
+    {
+        var redactor = new TrafficRedactor([]);
+        var requirement = new SpecEntry { Id = "REQ-1", Kind = EntryKind.Requirement, Title = "Stop", Text = "It stops.", Certainty = Certainty.Observed };
+        var menu = new EntryReview("REQ-1", ["menu 101 (0x65)"], DateTimeOffset.UnixEpoch) { Resources = ["menu 101 (0x65)"] };
+        var code = new EntryReview("REQ-2", ["Load"], DateTimeOffset.UnixEpoch);
+
+        string Facts(params EntryReview[] reviews) => Describe(new FactsResult(new FactChanges(new AppSpec { Program = "ValvePanel.exe" }, [], 0, []), []) { HasEarlier = true, Review = reviews });
+        Facts(menu).Should().Contain("These entries may no longer be true, because the menus, dialogs, shortcut keys or texts behind them changed. Send each one again in a draft, also when it did not change:\n  REQ-1: menu 101 (0x65)\n");
+        Facts(menu, code).Should().Contain("These entries may no longer be true, because the code, menus, dialogs, shortcut keys or texts behind them changed. Send each one again");
+        Facts(code).Should().Contain("These entries may no longer be true, because the code behind them changed. Send each one again");
+
+        var keep = new OwnerDecision("REQ-1", RebuildDecision.Keep, null, DateTimeOffset.UnixEpoch);
+        string Decided(ChangedBehind behind) => string.Join('\n', SpecCommand.Describe(new OwnerResult<OwnerDecision>(requirement, keep, [keep], true, 0) { IsNotCompared = true, Behind = behind }, redactor));
+        Decided(ChangedBehind.Resources).Should().Contain("\nWhat it describes changed in the program, and nobody compared the text above with it yet, so it can be false. Your decision says").And.NotContain("code");
+        Decided(ChangedBehind.Both).Should().Contain("\nThe code, menus or texts behind it changed, and nobody compared the text above with them yet, so it can be false. Your decision says");
+        var right = new OwnerAnswer("REQ-1", "It waits.", DateTimeOffset.UnixEpoch, []);
+        string.Join('\n', SpecCommand.Describe(new OwnerResult<OwnerAnswer>(requirement, right, [], true, 0) { IsNotCompared = true, Behind = ChangedBehind.Resources }, SpecCommand.Correction, "demo", redactor))
+            .Should().Contain("nobody compared it with the changed program either. Let the agent go first").And.Contain("When the program says something else than you, it asks you a question.");
+
+        var doubt = new OwnerDoubt(requirement, "decision") { Words = "keep", IsNotCompared = true, Review = menu };
+        string Questions(ChangedBehind behind) => string.Join('\n', SpecCommand.Describe(new OwnerQuestions([], []) { Doubts = [(doubt, "It changed.")], NotCompared = ["REQ-1"], Behind = behind }, false, "demo", redactor));
+        Questions(ChangedBehind.Resources).Should().StartWith("The menus, dialogs, shortcut keys or texts behind these changed, and nobody compared").And.Contain("When the agent compared the text with the program, decide it again");
+        Questions(ChangedBehind.Both).Should().StartWith("The code, menus, dialogs, shortcut keys or texts behind these changed, and nobody compared");
+
+        string Shown(EntryReview review) => SpecCommand.DescribeReview(review);
+        Shown(menu).Should().Be("  What it describes changed in the program, and nobody compared it with the changed program yet.");
+        Shown(code).Should().Be("  The code behind it changed, and nobody compared it with the changed code yet.");
+        Shown(menu with { Members = ["Load", "menu 101 (0x65)"] }).Should().Be("  The code, menus or texts behind it changed, and nobody compared it with the changed program yet.");
     }
 
     [Fact]

@@ -19,8 +19,11 @@ public sealed record OwnerDoubt(SpecEntry Entry, string Said)
     /// <summary>What a new build changed behind it since then; null when nothing is known to be changed.</summary>
     public EntryReview? Review { get; init; }
 
-    /// <summary>Nobody compared the text of the entry with the changed code yet, so it can be false. An agent has to do that before the owner is asked.</summary>
+    /// <summary>Nobody compared the text of the entry with what changed yet, so it can be false. An agent has to do that before the owner is asked.</summary>
     public bool IsNotCompared { get; init; }
+
+    /// <summary>What changed behind the entry.</summary>
+    public ChangedBehind Behind => EntryReviews.BehindOf(Review is null ? [] : [Review]);
 
     /// <summary>What happened, in sentences for the owner.</summary>
     /// <param name="spec">The specification.</param>
@@ -46,6 +49,13 @@ public static class EntryReviews
     internal const string Decision = "decision";
     private const int ShownMembers = 10;
 
+    /// <summary>Whether some of the code behind the entry could not be compared, so that nobody can say that it changed.</summary>
+    public static bool HasNotCompared(EntryReview review)
+    {
+        ArgumentNullException.ThrowIfNull(review);
+        return review.Members.Any(NativeChanges.IsNotCompared);
+    }
+
     /// <summary>
     /// The entries that nobody compared with the code since it changed. Only a draft that sends an entry again ends this. The
     /// owner says what they want or know, and not that the entry fits the changed code.
@@ -55,6 +65,23 @@ public static class EntryReviews
         ArgumentNullException.ThrowIfNull(spec);
         return [.. spec.Review.Where(r => !r.IsSentAgain)];
     }
+
+    /// <summary>What changed behind these entries, taken together.</summary>
+    public static ChangedBehind BehindOf(IEnumerable<EntryReview> reviews)
+    {
+        ArgumentNullException.ThrowIfNull(reviews);
+        var (hasCode, hasResources) = (false, false);
+        foreach (var review in reviews)
+        {
+            var resources = review.Members.Count(m => review.Resources?.Contains(m, StringComparer.Ordinal) == true);
+            hasResources |= resources > 0;
+            hasCode |= resources < review.Members.Count || review.Members.Count == 0;
+        }
+        return !hasResources ? ChangedBehind.Code : hasCode ? ChangedBehind.Both : ChangedBehind.Resources;
+    }
+
+    /// <summary>What an entry has to be compared with.</summary>
+    internal static string ToCompare(ChangedBehind behind) => behind == ChangedBehind.Code ? "code" : "program";
 
     /// <summary>The questions, and the entries that the owner decided or corrected, whose text nobody compared with the changed code yet.</summary>
     internal static IReadOnlyList<string> NotCompared(AppSpec spec, OwnerAnswers answers)
@@ -108,9 +135,19 @@ public static class EntryReviews
     {
         var when = since.Length == 0 ? "" : " " + since;
         if (review.Members.Count == 0)
-            return $"The program changed{when}, and the earlier code is not there any more to compare it.";
+        {
+            return review.IsOtherEngine == true ? $"The program changed{when}, and another engine wrote its pseudocode, so it could not be compared."
+                : $"The program changed{when}, and the earlier code is not there any more to compare it.";
+        }
         var more = review.Members.Count > ShownMembers ? $" and {review.Members.Count - ShownMembers} more" : "";
-        return $"The code behind it changed{when}: {string.Join(", ", review.Members.Take(ShownMembers).Select(show))}{more}.";
+        var what = BehindOf([review]) switch
+        {
+            ChangedBehind.Code when review.Members.Count > 0 && review.Members.All(NativeChanges.IsNotCompared) => $"The code behind it could not be compared{when}",
+            ChangedBehind.Resources => $"What it describes changed in the program{when}",
+            ChangedBehind.Both => $"The code, menus or texts behind it changed{when}",
+            _ => $"The code behind it changed{when}",
+        };
+        return $"{what}: {string.Join(", ", review.Members.Take(ShownMembers).Select(show))}{more}.";
     }
 
     /// <summary>The list for a new specification: what this build changed, and what was not looked at since an earlier one.</summary>
@@ -120,11 +157,17 @@ public static class EntryReviews
         var found = changes.Entries.ToDictionary(e => e.Id, e => e.Members, StringComparer.Ordinal);
         return
         [
-            .. now.Entries.Select(e => !found.TryGetValue(e.Id, out var members) ? before.GetValueOrDefault(e.Id)
-                // With code that could not be compared, a list of the rest would say too little.
-                : before.GetValueOrDefault(e.Id) is not { IsSentAgain: false } old ? new EntryReview(e.Id, members, at)
-                : new EntryReview(e.Id, members.Count == 0 || old.Members.Count == 0 ? [] : [.. old.Members.Union(members, StringComparer.Ordinal)], at) { Earlier = EarlierOf(old, members) }).OfType<EntryReview>(),
+            .. now.Entries.Select(e => found.TryGetValue(e.Id, out var members) ? ReviewOf(e.Id, members) : before.GetValueOrDefault(e.Id)).OfType<EntryReview>(),
         ];
+
+        EntryReview ReviewOf(string id, IReadOnlyList<string> members)
+        {
+            var old = before.GetValueOrDefault(id) is { IsSentAgain: false } open ? open : null;
+            // With code that could not be compared, a list of the rest would say too little.
+            var all = old is null ? members : members.Count == 0 || old.Members.Count == 0 ? [] : [.. old.Members.Union(members, StringComparer.Ordinal)];
+            var resources = all.Where(m => changes.Resources.Contains(m) || old?.Resources?.Contains(m, StringComparer.Ordinal) == true).ToList();
+            return new EntryReview(id, all, at) { Resources = resources.Count > 0 ? resources : null, Earlier = old is null ? null : EarlierOf(old, members), IsOtherEngine = members.Count == 0 && changes.IsOtherEngine ? true : null };
+        }
     }
 
     private static Dictionary<string, DateTimeOffset>? EarlierOf(EntryReview old, IReadOnlyList<string> members) =>

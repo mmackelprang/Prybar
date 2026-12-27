@@ -365,7 +365,7 @@ public sealed class NativeFunctionLookupTests : IDisposable
     {
         const string code = "password = 'hunter2x'; open('https://ann:hunter3x@a.test/b'); key = 'plain-words-only'; ok('hello');";
         var redactor = new TrafficRedactor([new("SHOP_KEY", "plain-words-only")]);
-        var function = Stored with { Pseudocode = code.Replace('\'', '"'), ReferencedStrings = ["hunter2x", "https://ann:hunter3x@a.test/b", "plain-words-only", "hello"], Callers = ["plain-words-only"] };
+        var function = Stored with { Pseudocode = code.Replace('\'', '"'), ReferencedStrings = ["hunter2x", "https://ann:hunter3x@a.test/b", "plain-words-only", "hello"], Callers = ["plain-words-only"], HandedOverBy = ["plain-words-only"] };
         var lookup = new NativeFunctionLookup(_dir, hasZword ? new StubZword { Pseudocode = code.Replace("'", "\\\"", StringComparison.Ordinal) } : null, null, TimeSpan.FromSeconds(5), redactor.RedactFound);
 
         var text = (await lookup.FindAsync([Binary(hasZword ? "zword" : "ghidra", function)], "tune", null, default)).Should().ContainSingle().Subject;
@@ -399,5 +399,22 @@ public sealed class NativeFunctionLookupTests : IDisposable
         }
 
         private static string HashFile(string path) => Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(path)));
+    }
+
+    [Fact]
+    public async Task Function_that_is_only_handed_over_says_by_which_one()
+    {
+        var text = (await FindAsync("0x401000", Named("FUN_00401000", "0x401000") with { HandedOverBy = ["Start", "Open"] })).Single();
+
+        text.Should().Contain("Handed over by (2): Start, Open");
+        (await FindAsync("0x402000", Named("FUN_00402000", "0x402000"))).Single().Should().NotContain("Handed over");
+    }
+
+    [Fact]
+    public async Task Caller_through_a_stub_is_named_once()
+    {
+        var main = Named("main", "0x401000") with { FullName = null, Callers = ["start"] };
+
+        (await FindAsync("0x401000", main, Stub(main, "0x401005", "start"))).Single().Should().Contain("Callers (1): start").And.NotContain("Callers of these stubs");
     }
 }

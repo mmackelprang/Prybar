@@ -295,6 +295,42 @@ public sealed class SecretRedactionTests
     [InlineData("[DefaultSettingValue(\"bob\")]\npublic string User { get; }\npublic string Password { get; }")]
     public void Ordinary_code_survives(string code) => NativeFacts.RedactCode(code).Should().Be(code);
 
+    /// <summary>Ghidra names a pointer to wide characters so, whatever it points to.</summary>
+    [Theory]
+    [InlineData("pwVar5 = L\"MM/dd/yyyy\";")]
+    [InlineData("ppwVar12 = L\"%s\\\\*.*\";")]
+    [InlineData("if (pwVar1 == L\"HH:mm:ss\") { pwVar2[0] = L\"PATHEXT\"; }")]
+    [InlineData("pwStack_24 = L\"%s*.*\"; f(pwStack_a0, L\"BUFFER\");")]
+    public void A_name_that_the_engine_made_up_is_not_the_one_of_a_password(string code)
+    {
+        NativeFacts.RedactCode(code).Should().Be(code);
+        TrafficRedactor.RedactNamed(["MM/dd/yyyy", "HH:mm:ss", "PATHEXT", "%s*.*", "BUFFER"], code).Should().NotContain(Mark);
+    }
+
+    [Theory]
+    [InlineData("pw")]
+    [InlineData("pwd")]
+    [InlineData("password")]
+    [InlineData("pwVar")]
+    [InlineData("pwdVar1")]
+    [InlineData("pwVar1Password")]
+    [InlineData("pwVar1->password")]
+    [InlineData("myPwVar1")]
+    public void A_name_that_a_person_gave_is_still_the_one_of_a_password(string name)
+    {
+        NativeFacts.RedactCode($"{name} = L\"hunter2-Correct\";").Should().Be($"{name} = L\"{Mark}\";");
+        TrafficRedactor.RedactNamed(["hunter2-Correct"], $"{name} = L\"hunter2-Correct\";").Should().Equal(Mark);
+    }
+
+    [Fact]
+    public void A_credential_with_a_form_of_its_own_is_hidden_whatever_the_engine_calls_it() =>
+        NativeFacts.RedactCode("pwVar5 = L\"Server=.;Database=Shop;User Id=sa;Password=hunter2-Correct\";").Should().Be($"pwVar5 = L\"Server=.;Database=Shop;User Id=sa;Password={Mark}\";");
+
+    /// <summary>In a language with source, a person gave every name.</summary>
+    [Fact]
+    public void In_source_the_names_of_the_engine_mean_nothing() =>
+        new TrafficRedactor([]).RedactFound("source", "pwVar5 = \"hunter2-Correct\";").Should().NotContain("hunter2");
+
     /// <summary>A name inside a text does not make the text harmless.</summary>
     [Theory]
     [InlineData("supersecret")]
@@ -360,6 +396,10 @@ public sealed class SecretRedactionTests
     [InlineData("password, \"a\", ")]
     [InlineData("password = \"a b\" ? ")]
     [InlineData("/* password=")]
+    [InlineData("f(\"%s=password=%s\",")]
+    [InlineData("%s\",\"password=")]
+    [InlineData("(char *)")]
+    [InlineData("_a@1")]
     public void Time_grows_with_the_length_of_hostile_text(string part)
     {
         ArgumentNullException.ThrowIfNull(part);
@@ -435,6 +475,125 @@ public sealed class SecretRedactionTests
         var redacted = NativeFacts.RedactCode(code);
 
         redacted.Should().NotContain("FAKE").And.Contain("host.example.test/path\" /* 0x1 */);").And.Contain(" /* 0x2 */, \"user\");");
+    }
+
+    /// <summary>Only the parameter says that it is a password.</summary>
+    [Theory]
+    [InlineData("h = InternetConnectA(v1, \"valve.test\", 0x15, \"panel\", \"open\", 1, 0, 0);", "open")]
+    [InlineData("LogonUserW(L\"panel\", L\".\", L\"hunter2-Correct\", 2, 0, &token);", "hunter2-Correct")]
+    public void A_password_that_a_function_of_Windows_takes_is_hidden_in_pseudocode(string code, string password)
+    {
+        ArgumentNullException.ThrowIfNull(code);
+        NativeFacts.RedactCode(code).Should().Be(code.Replace($"\"{password}\"", $"\"{Mark}\"", StringComparison.Ordinal));
+        TrafficRedactor.RedactNamed(["panel", password], code).Should().Equal("panel", Mark);
+    }
+
+    [Theory]
+    [InlineData("InternetConnectA(v1, \"valve.test\", 0x15, \"panel\", \"\", 1, 0, 0);")]
+    [InlineData("InternetConnectA(v1, \"valve.test\", 0x15, \"panel\", ReadSetting(\"Login\"), 1, 0, 0);")]
+    [InlineData("InternetOpenA(\"a\", 0, 0, 0, \"b\");")]
+    public void What_is_no_password_stays_in_a_call_of_Windows(string code) => NativeFacts.RedactCode(code).Should().Be(code);
+
+    /// <summary>The format says which of the values is a secret, whatever the function is called.</summary>
+    [Theory]
+    [InlineData("sprintf(param_1,\"DRIVER={SQL Server};UID=%s;PWD=%s;\",\"panel\",\"hunter2-Correct\");")]
+    [InlineData("sub_140001650(rcx, \"UID=%s;PWD=%s;\" /* 0x140019470 */, \"panel\" /* 0x1400193e8 */, \"hunter2-Correct\" /* 0x140019460 */) /* arguments inferred */;")]
+    [InlineData("(*pcVar1)(L\"Uid=%s;Pwd=%ls;Port=%d\",L\"panel\",L\"hunter2-Correct\",param_2);")]
+    [InlineData("_snprintf(out,0x40,\"%c=%*d%%;password=%-20s\",'x',5,n,(char *)\"hunter2-Correct\");")]
+    [InlineData("sprintf(out,\"password %s for %s\",\"hunter2-Correct\",\"panel\");")]
+    [InlineData("sprintf(out,\"password: %s\",\"hunter2-Correct\");")]
+    [InlineData("sprintf(out,\"PIN=%s\",\"hunter2-Correct\");")]
+    [InlineData("sprintf(out,\"tool --user %s --password \\\"%s\\\"\",\"panel\",\"hunter2-Correct\");")]
+    [InlineData("sprintf(out,\"Password=%s\",bVar1 ? \"hunter2-Correct\" : pcVar2);")]
+    [InlineData("sprintf(out,\"%s;Password=%s\",pcVar1,\"hunter2-Correct\");")]
+    public void A_value_behind_the_name_of_a_secret_in_a_format_is_hidden(string code)
+    {
+        ArgumentNullException.ThrowIfNull(code);
+        NativeFacts.RedactCode(code).Should().Be(code.Replace("hunter2-Correct", Mark, StringComparison.Ordinal));
+        TrafficRedactor.RedactNamed(["panel", "hunter2-Correct"], code).Should().Equal("panel", Mark);
+        SecretRedactor.PasswordsIn(code).Should().Equal("hunter2-Correct");
+    }
+
+    [Fact]
+    public void User_and_password_in_the_format_of_an_address_are_hidden()
+    {
+        const string code = "sprintf(out,\"ftp://%s:%s@%s/data\",\"panel\",\"hunter2-Correct\",\"valve.test\");";
+        NativeFacts.RedactCode(code).Should().Be($"sprintf(out,\"ftp://%s:%s@%s/data\",\"{Mark}\",\"{Mark}\",\"valve.test\");");
+        SecretRedactor.PasswordsIn(code).Should().Equal("hunter2-Correct");
+    }
+
+    [Theory]
+    [InlineData("sprintf(out,\"%s: %d%% of %s\",\"open\",5,\"valves\");")]
+    [InlineData("sprintf(out,\"UID=%s;PWD=%s\",\"panel\",pcVar1);")]
+    [InlineData("sprintf(out,\"UID=%s;PWD=%s\",\"panel\");")]
+    [InlineData("sprintf(out,\"Password=%s;Server=%s;Port=%s\",pcVar1,\"valve.test\",\"1433\");")]
+    [InlineData("sprintf(out,\"password: %s\",\"incorrect\");")]
+    [InlineData("sprintf(out,\"password %s\",\"accepted\");")]
+    [InlineData("sprintf(out,\"password%s\",\"s\");")]
+    [InlineData("sprintf(out,\"All tests pass: %s\",\"good\");")]
+    [InlineData("sprintf(out,\"Unexpected token %s in %s\",\"end\",\"valves.ini\");")]
+    [InlineData("Log(\"password\",\"%s opened\",\"valve\");")]
+    public void Other_values_of_a_format_stay(string code) => NativeFacts.RedactCode(code).Should().Be(code);
+
+    /// <summary>Numbers stand between the name of the value and what is stored under it.</summary>
+    [Theory]
+    [InlineData("RegSetValueExA(hKey,\"Password\",0,1,(BYTE *)\"hunter2-Correct\",0xf);")]
+    [InlineData("RegSetValueExA(rcx, \"Password\" /* 0x140019580 */, 0, 1, (uint64_t)\"hunter2-Correct\" /* 0x140019570 */, 0xf);")]
+    [InlineData("RegSetKeyValueW(hKey,L\"Software\\\\ValvePanel\",L\"LoginPassword\",1,L\"hunter2-Correct\",0x1e);")]
+    [InlineData("RegSetValueA(hKey,\"Software\\\\ValvePanel\\\\Password\",1,\"hunter2-Correct\",0xf);")]
+    [InlineData("SHSetValueA(hKey,\"Software\\\\ValvePanel\",\"Password\",1,\"hunter2-Correct\",0xf);")]
+    [InlineData("_RegSetValueExA@24(hKey,\"Password\",0,1,\"hunter2-Correct\",0xf);")]
+    public void What_is_stored_in_the_registry_under_the_name_of_a_secret_is_hidden(string code)
+    {
+        ArgumentNullException.ThrowIfNull(code);
+        NativeFacts.RedactCode(code).Should().Be(code.Replace("hunter2-Correct", Mark, StringComparison.Ordinal));
+        SecretRedactor.PasswordsIn(code).Should().Equal("hunter2-Correct");
+    }
+
+    /// <summary>Such a value can be any word, which the program also uses at other places.</summary>
+    [Fact]
+    public void A_word_in_the_registry_under_the_name_of_a_secret_is_hidden_at_its_place_only()
+    {
+        const string Code = "RegSetValueExA(hKey,\"Password\",0,1,(BYTE *)\"swordfish\",9);";
+        NativeFacts.RedactCode(Code).Should().Be(Code.Replace("swordfish", Mark, StringComparison.Ordinal));
+        SecretRedactor.PasswordsIn(Code).Should().BeEmpty();
+    }
+
+    [Theory]
+    [InlineData("RegSetValueExA(hKey,\"Server\",0,1,(BYTE *)\"valve.test\",0xb);")]
+    [InlineData("RegSetKeyValueA(hKey,\"Software\\\\Password\",\"Server\",1,\"valve.test\",0xb);")]
+    [InlineData("InternetSetOptionA(h,0x1c,\"panel\",5);")]
+    [InlineData("InternetSetOptionA(h,0x2b,\"panel\",5);")]
+    [InlineData("InternetSetOptionA(h,uVar1,\"panel\",5);")]
+    [InlineData("Panel::NetJoinDomain2(0,\"plant\",0,\"panel\",\"open\",1);")]
+    public void What_is_stored_under_another_name_stays(string code) => NativeFacts.RedactCode(code).Should().Be(code);
+
+    [Theory]
+    [InlineData("InternetConnectA(h,\"valve.test\",0x15,\"panel\",(LPCSTR)\"hunter2-Correct\",1,0,0);")]
+    [InlineData("ChangeServiceConfigA\n  ((SC_HANDLE)param_1,0xffffffff,0xffffffff,0xffffffff,(LPCSTR)0x0,(LPCSTR)0x0,\n   (LPDWORD)0x0,(LPCSTR)0x0,\".\\\\panel\",\"hunter2-Correct\",(LPCSTR)0x0);")]
+    [InlineData("InternetSetOptionA(h,0x1d,\"hunter2-Correct\",0xf);")]
+    [InlineData("InternetSetOptionW(h,(DWORD)44,L\"hunter2-Correct\",0xf);")]
+    [InlineData("InternetSetOptionExA(h,0x2c,\"hunter2-Correct\",0xf,0);")]
+    [InlineData("WinHttpSetOption(h,0x1001,L\"hunter2-Correct\",0xf);")]
+    [InlineData("WinHttpSetOption(h,0x1003,L\"hunter2-Correct\",0xf);")]
+    [InlineData("_InternetConnectA@32(h,\"valve.test\",0x15,\"panel\",\"hunter2-Correct\",1,0,0);")]
+    [InlineData("__imp_LogonUserA(\"panel\",\".\",\"hunter2-Correct\",2,0,&hToken);")]
+    [InlineData("thunk_LogonUserA(\"panel\",\".\",\"hunter2-Correct\",2,0,&hToken);")]
+    [InlineData("ADVAPI32.DLL::LogonUserA(\"panel\",\".\",\"hunter2-Correct\",2,0,&hToken);")]
+    [InlineData("LogonUserA(\"panel\",\".\",bVar1 ? \"hunter2-Correct\" : pcVar1,2,0,&hToken);")]
+    public void A_password_is_hidden_at_its_place_in_each_form_of_the_call(string code)
+    {
+        ArgumentNullException.ThrowIfNull(code);
+        NativeFacts.RedactCode(code).Should().Be(code.Replace("hunter2-Correct", Mark, StringComparison.Ordinal));
+        SecretRedactor.PasswordsIn(code).Should().Equal("hunter2-Correct");
+    }
+
+    /// <summary>A program hashes other texts too, so the text is not taken for a password at other places.</summary>
+    [Fact]
+    public void A_text_that_is_hashed_is_hidden_at_its_place_only()
+    {
+        NativeFacts.RedactCode("CryptHashData(h,(BYTE *)\"open\",4,0);").Should().Be($"CryptHashData(h,(BYTE *)\"{Mark}\",4,0);");
+        SecretRedactor.PasswordsIn("CryptHashData(h,(BYTE *)\"open\",4,0);").Should().BeEmpty();
     }
 
     [Fact]

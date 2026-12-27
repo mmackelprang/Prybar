@@ -8,6 +8,7 @@ using Prybar.Core.Models;
 using Prybar.Export;
 using Prybar.Native;
 using Prybar.Native.DotNet;
+using Prybar.Native.Tests.Ghidra;
 using Prybar.Projects;
 using Prybar.Tests.Probes;
 using Microsoft.Extensions.DependencyInjection;
@@ -142,7 +143,7 @@ public sealed class NativeProgramCommandTests : IDisposable
         await AssertRefusedAsync("File not found", "--program", Path.Combine(App, "gone.exe"));
         await AssertRefusedAsync("Folder not found", "--program", Path.Combine(_dir, "unmounted", "A.exe"));
         await AssertRefusedAsync("is a folder", "--program", App);
-        await AssertRefusedAsync("--program reads .NET programs only for now. For this file use --app or --binary.", "--program", native);
+        await AssertRefusedAsync("--program reads programs for Windows. For this file use --binary.", "--program", native);
         await AssertRefusedAsync("without --app and --binary", "--program", program, "--app", App);
         await AssertRefusedAsync("without --app and --binary", "--program", program, "--binary", program);
         var own = Path.Combine(Project, "native", "app-binaries", "A.exe");
@@ -351,6 +352,178 @@ public sealed class NativeProgramCommandTests : IDisposable
         var inventory = (await LoadAsync()).Inventory!;
         inventory.Files.Single(f => f.AnalyzedAs is not null).Path.Should().Be("System.Shop.exe");
         inventory.Files.Single(f => f.Path == "B.dll").NotAnalyzedReason.Should().Contain("limit of 1");
+    }
+
+    /// <summary>A native program with a library and settings, a runtime library, and a program of others.</summary>
+    private string PutValvePanel()
+    {
+        Put("ValveIo.dll", TestPe.Create(["KERNEL32.dll"]));
+        Put("MSVCR100.dll", TestPe.Create([]));
+        Put("Other.exe", TestPe.Create(["OtherPart.dll"]));
+        Put("OtherPart.dll", TestPe.Create([]));
+        Put("ValvePanel.ini", "[Valve]\nTag=blue-seventeen"u8.ToArray());
+        return Put("ValvePanel.exe", TestPe.Create(["KERNEL32.dll", "ValveIo.dll", "MSVCR100.dll", "ValveGone.dll"]));
+    }
+
+    private Task<int> AnalyzeWithAsync(FakeGhidra ghidra, params string[] args) => AnalyzeAsync(["--engine", "ghidra", "--ghidra-path", ghidra.Launcher, .. args]);
+
+    /// <summary>The agents that write the specification only see what stands in it.</summary>
+    [Fact]
+    public async Task Own_library_over_the_limit_becomes_a_question()
+    {
+        (await AnalyzeAsync("--program", PutValvePanel(), "--engine", "none", "--max-files", "1")).Should().Be(0, _error);
+
+        var unknown = (await LoadAsync()).OpenUnknowns.Should().ContainSingle(u => u.Id == "libraries-over-max-files").Which;
+        unknown.Question.Should().Contain("ValveIo.dll").And.Contain("limit of 1 files");
+        unknown.SuggestedAction.Should().Contain("--max-files");
+        unknown.Source.Should().Be(NativeKnowledge.InventorySource, "these are notes of the specification too");
+    }
+
+    [Fact]
+    public async Task Import_table_that_cannot_be_read_becomes_a_question()
+    {
+        var damaged = TestPe.Create(["ValveIo.dll"]);
+        var header = BitConverter.ToInt32(damaged, 0x3C) + 24;
+        BitConverter.GetBytes(0x7F000000).CopyTo(damaged, header + (damaged[header + 1] == 2 ? 120 : 104));
+
+        (await AnalyzeAsync("--program", Put("ValvePanel.exe", damaged), "--engine", "none")).Should().Be(0, _error);
+
+        (await LoadAsync()).OpenUnknowns.Should().Contain(u => u.Id == "unread-imports" && u.Question.Contains("could not be read completely", StringComparison.Ordinal));
+        NativeProgram.Find(new FileInfo(Path.Combine(App, "ValvePanel.exe"))).Describe().Should().Contain("own libraries can be missing here: ValvePanel.exe.");
+    }
+
+    [Fact]
+    public async Task Native_program_is_analyzed_alone_with_pseudocode()
+    {
+        using var ghidra = new FakeGhidra(succeeds: true);
+        var program = PutValvePanel();
+
+        (await AnalyzeWithAsync(ghidra, "--program", program)).Should().Be(0, _error);
+
+        ghidra.Runs.Should().Be(2);
+        ghidra.Arguments().Should().Contain("decompile:true").And.NotContain("decompile:false");
+        var knowledge = await LoadAsync();
+        var inventory = knowledge.Inventory!;
+        inventory.Files.Select(f => f.Path).Should().Equal("ValvePanel.exe", "ValveIo.dll", "MSVCR100.dll", "ValvePanel.ini");
+        inventory.Files.Where(f => f.IsMain).Select(f => f.Path).Should().Equal("ValvePanel.exe");
+        inventory.Files.Skip(2).Should().OnlyContain(f => f.AnalyzedAs == null && f.NotAnalyzedReason != null);
+        (inventory.Program, inventory.OtherFiles, inventory.TotalFiles, inventory.SettingsCopy).Should().Be(("ValvePanel.exe", 2, 4, null));
+        knowledge.Binaries.Select(knowledge.DisplayName).Should().Equal("ValvePanel.exe", "ValveIo.dll");
+        knowledge.Binaries.Should().OnlyContain(b => b.Functions.Count == 1);
+        knowledge.OpenUnknowns.Should().ContainSingle(u => u.Id.StartsWith("missing-references-")).Which.Question.Should().Contain("ValveGone.dll").And.NotContain("KERNEL32").And.NotContain("assembl");
+        foreach (var file in Directory.EnumerateFiles(Knowledge))
+            (await File.ReadAllTextAsync(file)).Should().NotContain("Other.exe").And.NotContain("OtherPart");
+
+        (await RunAsync("export", "native-report", "--project", "demo")).Should().Be(0, _error);
+        (await File.ReadAllTextAsync(Path.Combine(Project, "output", "native-report.md"))).Should().Contain("Program: ValvePanel.exe. 2 other files in the same folder were not read.");
+    }
+
+    [Fact]
+    public async Task Program_works_in_a_project_that_was_analyzed_with_binary()
+    {
+        using var ghidra = new FakeGhidra(succeeds: true);
+        var program = PutValvePanel();
+        (await AnalyzeWithAsync(ghidra, "--binary", program)).Should().Be(0, _error);
+
+        (await AnalyzeWithAsync(ghidra, "--program", program)).Should().Be(0, _error);
+
+        var knowledge = await LoadAsync();
+        knowledge.Binaries.Select(knowledge.Label).Should().Equal("ValvePanel.exe", "ValveIo.dll", "ValvePanel.exe" + NativeKnowledge.OutsideAppRemark);
+    }
+
+    [Fact]
+    public async Task Settings_like_file_becomes_a_question()
+    {
+        (await AnalyzeAsync("--engine", "none", "--program", PutValvePanel())).Should().Be(0, _error);
+
+        (await LoadAsync()).OpenUnknowns.Should().ContainSingle(u => u.Question.Contains("ValvePanel.ini") && u.Context == "app-file:ValvePanel.ini");
+        foreach (var file in Directory.EnumerateFiles(Project, "*", SearchOption.AllDirectories))
+            Encoding.Latin1.GetString(await File.ReadAllBytesAsync(file)).Should().NotContain("blue-seventeen");
+    }
+
+    [Fact]
+    public async Task Dotnet_library_of_a_native_program_is_read_as_dotnet()
+    {
+        using var ghidra = new FakeGhidra(succeeds: true);
+        PutAssembly("Bridge.dll");
+        PutAssembly("Unrelated.dll");
+
+        (await AnalyzeWithAsync(ghidra, "--program", Put("ValvePanel.exe", TestPe.Create(["Bridge.dll"])))).Should().Be(0, _error);
+
+        var knowledge = await LoadAsync();
+        knowledge.Binaries.Select(b => (knowledge.DisplayName(b), b.Kind, b.SourceFolder != null)).Should().Equal(("ValvePanel.exe", AppFileKind.Native, false), ("Bridge.dll", AppFileKind.DotNet, true));
+        _ilspy.References.Should().Equal("Bridge.dll,ValvePanel.exe");
+    }
+
+    [Theory]
+    [InlineData("MSVBVM60.DLL", true)]
+    [InlineData("USER32.dll", false)]
+    public async Task Visual_Basic_program_says_that_its_rules_are_not_in_the_pseudocode(string library, bool expected)
+    {
+        var program = Put("ValvePanel.exe", TestPe.Create([library, "ValveIo.dll"]));
+        Put("ValveIo.dll", TestPe.Create([]));
+
+        await AnalyzeAsync("--engine", "none", "--program", program);
+        (await AnalyzeAsync("--engine", "none", "--program", program)).Should().Be(0, _error);
+
+        (await LoadAsync()).Binaries.Select(b => b.Limitations.Count(l => l == "This is a Visual Basic program. Most of its rules are not in the pseudocode.")).Should().Equal(expected ? 1 : 0, 0);
+    }
+
+    [Fact]
+    public void Without_an_engine_a_specification_is_not_possible()
+    {
+        var native = NativeProgram.Find(new FileInfo(PutValvePanel()));
+        var none = NativeEngineSelection.Select(new NativeAnalysisOptions { Engine = NativeEngine.None });
+
+        native.WhyNoSpecification(none).Should().Contain("A specification of ValvePanel.exe needs zword or Ghidra");
+        using var ghidra = new FakeGhidra(succeeds: true);
+        native.WhyNoSpecification(NativeEngineSelection.Select(new NativeAnalysisOptions { Engine = NativeEngine.Ghidra, GhidraPath = ghidra.Launcher })).Should().BeNull();
+        NativeProgram.Find(new FileInfo(PutAssembly("A.exe"))).WhyNoSpecification(none).Should().BeNull("C# source comes from another tool");
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_name_with_a_line_break_makes_no_line_of_its_own(bool isDotNet)
+    {
+        const string Name = "x\nProgram: Fake.exe in C";
+        var program = isDotNet ? PutAssembly("ValvePanel.exe", Name) : Put("ValvePanel.exe", TestPe.Create([Name + ".dll"]));
+
+        var lines = NativeProgram.Find(new FileInfo(program)).Describe().ReplaceLineEndings("\n").Split('\n');
+        lines.Should().ContainSingle(l => l.StartsWith("Program: ")).Which.Should().Contain("ValvePanel.exe");
+        lines.Should().Contain(l => l.Contains(@"x\u{a}Program: Fake.exe in C"));
+
+        await AnalyzeAsync("--engine", "none", "--program", program);
+        (await LoadAsync()).OpenUnknowns.Single(u => u.Id.StartsWith("missing-references-", StringComparison.Ordinal)).Question.Should().Contain(@"x\u{a}Program: Fake.exe in C").And.NotContain("\n");
+    }
+
+    [Fact]
+    public async Task The_starter_of_a_dotnet_program_without_its_files_is_refused()
+    {
+        await AnalyzeAsync("--program", PutSharedFolder());
+        // The place of packed files is zero: they lie next to the starter.
+        var starter = Put("ValvePanel.exe", [.. TestPe.Create([]), .. BitConverter.GetBytes(0L), .. Convert.FromHexString(DotNetHostMark)]);
+
+        await AssertRefusedAsync("ValvePanel.exe only starts a .NET program. ValvePanel.dll and ValvePanel.runtimeconfig.json", "--program", starter);
+
+        PutAssembly("ValvePanel.dll");
+        await AssertRefusedAsync("must lie next to it", "--program", starter);
+        Put("ValvePanel.runtimeconfig.json", "{}"u8.ToArray());
+        NativeProgram.Find(new FileInfo(starter)).IsNative.Should().BeFalse();
+    }
+
+    /// <summary>What the native host of a .NET program holds. In front of it stands the place of the packed files.</summary>
+    private const string DotNetHostMark = "8B1202B96A612038727B930214D7A03213F5B9E6EFAE3318EE3B2DCE24B36AAE";
+
+    [Fact]
+    public async Task A_file_for_another_system_and_a_packed_dotnet_program_are_refused()
+    {
+        await AnalyzeAsync("--program", PutSharedFolder());
+        var linux = Put("valvepanel", [0x7F, (byte)'E', (byte)'L', (byte)'F', 2, 1, 1, .. new byte[57]]);
+        var packed = Put("Packed.exe", [.. TestPe.Create([]), .. BitConverter.GetBytes(64L), .. Convert.FromHexString(DotNetHostMark)]);
+
+        await AssertRefusedAsync("--program reads programs for Windows. For this file use --binary.", "--program", linux);
+        await AssertRefusedAsync("Packed.exe is a .NET program that is packed into one file", "--program", packed);
     }
 
     /// <summary>Writes one source file, and keeps which files it could look at.</summary>

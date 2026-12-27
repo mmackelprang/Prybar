@@ -162,11 +162,19 @@ internal static partial class DraftMerger
             LastIds = ids.LastIds,
         };
         var sent = drafted.Select(e => e.Value.Id).ToHashSet(StringComparer.Ordinal);
+        var stillThere = spec.Entries.Select(e => e.Id).ToHashSet(StringComparer.Ordinal);
         spec = spec with
         {
             Review = EntryReviews.AfterDraft(spec, sent, answers),
-            LastBuild = spec.LastBuild is { } build ? build with { Perhaps = [.. build.Perhaps.Where(p => !sent.Contains(p.Id) && spec.Entries.Any(e => e.Id == p.Id))] } : null,
+            LastBuild = spec.LastBuild is { } build ? build with
+            {
+                Perhaps = [.. build.Perhaps.Where(p => IsOpen(p.Id))],
+                Unsure = OnlyOpen(build.Unsure),
+                Uncertain = OnlyOpen(build.Uncertain),
+            } : null,
         };
+        IReadOnlyList<UnsureCall>? OnlyOpen(IReadOnlyList<UnsureCall>? calls) => calls is null ? null : [.. calls.Select(u => u with { Entries = [.. u.Entries.Where(IsOpen)] })];
+        bool IsOpen(string id) => !sent.Contains(id) && stillThere.Contains(id);
         IReadOnlyList<(string, IReadOnlyList<ChangedProperty>)> changed =
         [
             .. Changed(current.Facts, spec.Facts, f => f.Id, OfFact, facts.Select(f => (same.GetValueOrDefault(f.Value.Id, f.Value.Id), f.Written))),

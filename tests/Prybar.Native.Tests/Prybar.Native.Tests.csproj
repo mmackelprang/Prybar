@@ -21,6 +21,8 @@
   <ItemGroup>
     <Compile Include="..\Shared\LinearTime.cs" Link="Shared\LinearTime.cs" />
     <Compile Include="..\Shared\TestAssembly.cs" Link="Shared\TestAssembly.cs" />
+    <Compile Include="..\Shared\TestPe.cs" Link="Shared\TestPe.cs" />
+    <Compile Include="..\Shared\TestResources.cs" Link="Shared\TestResources.cs" />
   </ItemGroup>
 
   <ItemGroup>

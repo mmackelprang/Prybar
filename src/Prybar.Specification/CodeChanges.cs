@@ -16,6 +16,27 @@ public sealed record CodeChanges(IReadOnlyList<string> Changed, IReadOnlyList<st
     /// <summary>The program is another one, but the copies of the earlier one are missing or were changed.</summary>
     public bool IsNotCompared { get; init; }
 
+    /// <summary>Another engine wrote the pseudocode of a new build, so the two cannot be compared.</summary>
+    public bool IsOtherEngine { get; init; }
+
+    /// <inheritdoc cref="BuildChanges.Limit"/>
+    internal string? Limit { get; init; }
+
+    /// <inheritdoc cref="BuildChanges.Unsure"/>
+    internal IReadOnlyList<UnsureCall> Unsure { get; init; } = [];
+
+    /// <inheritdoc cref="BuildChanges.Uncertain"/>
+    internal IReadOnlyList<UnsureCall> Uncertain { get; init; } = [];
+
+    /// <inheritdoc cref="BuildChanges.ChangedFunctions"/>
+    internal IReadOnlyList<string> ChangedFunctions { get; init; } = [];
+
+    /// <inheritdoc cref="BuildChanges.ChangedResources"/>
+    internal IReadOnlyList<string> ChangedResources { get; init; } = [];
+
+    /// <summary>The menus, dialogs, shortcut keys and texts among the names in <see cref="Entries"/>.</summary>
+    internal IReadOnlySet<string> Resources { get; init; } = new HashSet<string>();
+
     public bool Any => Changed.Count + Added.Count + Removed.Count > 0 || IsNotCompared;
 
     /// <summary>The entries with facts in code that changed or is gone, with the names of these types and members; none when it could not be compared.</summary>
@@ -24,9 +45,33 @@ public sealed record CodeChanges(IReadOnlyList<string> Changed, IReadOnlyList<st
     /// <summary>The other entries with facts in members that call a changed method, with the names of these methods.</summary>
     internal IReadOnlyList<(string Id, IReadOnlyList<string> Members)> Perhaps { get; init; } = [];
 
-    /// <summary>Whether a program file with C# source is another one now.</summary>
+    /// <summary>With these entries among those that nobody can be sure of.</summary>
+    internal CodeChanges With(IEnumerable<(string Id, IReadOnlyList<string> Members)> entries) => With(None with { Entries = [.. entries] });
+
+    /// <summary>Whether a program file with C# source or pseudocode is another one now.</summary>
     internal static bool IsNewBuild(IReadOnlyList<EvidenceFile> earlier, IReadOnlyList<EvidenceFile> now) =>
-        Programs(now) is var after && earlier.Any(f => IsSource(f.File) && !after.Contains(f.BinarySha256));
+        Programs(now) is var after && earlier.Any(f => (IsSource(f.File) || PseudocodeFile.IsOne(f.File)) && !after.Contains(f.BinarySha256));
+
+    /// <summary>Both together. A native program can have libraries for .NET.</summary>
+    internal CodeChanges With(CodeChanges other)
+    {
+        var entries = Entries.Concat(other.Entries).GroupBy(e => e.Id, e => e.Members, StringComparer.Ordinal)
+            .Select(g => (g.Key, g.Any(m => m.Count == 0) ? [] : (IReadOnlyList<string>)Sorted(g.SelectMany(m => m)))).ToList();
+        var named = entries.Select(e => e.Key).ToHashSet(StringComparer.Ordinal);
+        return new CodeChanges(Sorted(Changed.Concat(other.Changed)), Sorted(Added.Concat(other.Added)), Sorted(Removed.Concat(other.Removed)))
+        {
+            IsNotCompared = IsNotCompared || other.IsNotCompared,
+            IsOtherEngine = IsOtherEngine || other.IsOtherEngine,
+            Limit = Limit ?? other.Limit,
+            Unsure = [.. Unsure, .. other.Unsure],
+            Uncertain = [.. Uncertain, .. other.Uncertain],
+            ChangedFunctions = [.. ChangedFunctions, .. other.ChangedFunctions],
+            ChangedResources = [.. ChangedResources, .. other.ChangedResources],
+            Resources = Resources.Concat(other.Resources).ToHashSet(StringComparer.Ordinal),
+            Entries = entries,
+            Perhaps = [.. Perhaps.Concat(other.Perhaps).Where(p => !named.Contains(p.Id)).GroupBy(p => p.Id, p => p.Members, StringComparer.Ordinal).Select(g => (g.Key, (IReadOnlyList<string>)Sorted(g.SelectMany(m => m))))],
+        };
+    }
 
     /// <summary>A type up to its members, or a member, with the lines that it has.</summary>
     private sealed record Part(string Key, string Type, string TypeName, string Name, string? Parameters, string Text, CSharpFile File, int First, int Last)
@@ -105,9 +150,9 @@ public sealed record CodeChanges(IReadOnlyList<string> Changed, IReadOnlyList<st
 
     private static bool IsSource(string file) => file.StartsWith(EvidenceCopies.SourceCopies, StringComparison.Ordinal);
 
-    private static HashSet<string> Programs(IEnumerable<EvidenceFile> files) => files.Select(f => f.BinarySha256).ToHashSet(StringComparer.OrdinalIgnoreCase);
+    internal static HashSet<string> Programs(IEnumerable<EvidenceFile> files) => files.Select(f => f.BinarySha256).ToHashSet(StringComparer.OrdinalIgnoreCase);
 
-    private static List<string> Sorted(IEnumerable<string> names) => [.. names.Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)];
+    internal static List<string> Sorted(IEnumerable<string> names) => [.. names.Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)];
 
     private static Dictionary<string, string> TextsOf(List<Part> parts) =>
         parts.GroupBy(p => p.Key, StringComparer.Ordinal).ToDictionary(g => g.Key, g => string.Join('\n', g.Select(p => p.Text)), StringComparer.Ordinal);
@@ -126,12 +171,7 @@ public sealed record CodeChanges(IReadOnlyList<string> Changed, IReadOnlyList<st
             if (Sorted(found) is { Count: > 0 } names)
                 members[fact.Id] = names;
         }
-        return
-        [
-            .. spec.Entries.Select(e => (e.Id, Facts: e.BasedOn.Concat(EntryRules.IdsIn(e.ExpectedFrom)).ToList())).Where(e => e.Facts.Exists(f => members.ContainsKey(f) || lost.Contains(f)))
-                // With code that could not be compared, a list of the rest would say too little.
-                .Select(e => (e.Id, e.Facts.Exists(lost.Contains) ? [] : (IReadOnlyList<string>)Sorted(e.Facts.SelectMany(f => members.GetValueOrDefault(f) ?? [])))),
-        ];
+        return EntriesOn(spec, members, lost);
 
         bool HasQuote(Part part, string[] quote)
         {
@@ -140,6 +180,17 @@ public sealed record CodeChanges(IReadOnlyList<string> Changed, IReadOnlyList<st
             return text.LinesWith(quote, part.First, part.Last).Any();
         }
     }
+
+    /// <summary>The entries that rest on these facts, with everything that is named for them.</summary>
+    /// <param name="spec">The specification.</param>
+    /// <param name="members">The names for each fact.</param>
+    /// <param name="lost">Facts in code that could not be compared.</param>
+    internal static List<(string Id, IReadOnlyList<string> Members)> EntriesOn(AppSpec spec, Dictionary<string, List<string>> members, HashSet<string> lost) =>
+        [
+            .. spec.Entries.Select(e => (e.Id, Facts: e.BasedOn.Concat(EntryRules.IdsIn(e.ExpectedFrom)).ToList())).Where(e => e.Facts.Exists(f => members.ContainsKey(f) || lost.Contains(f)))
+                // With code that could not be compared, a list of the rest would say too little.
+                .Select(e => (e.Id, e.Facts.Exists(lost.Contains) ? [] : (IReadOnlyList<string>)Sorted(e.Facts.SelectMany(f => members.GetValueOrDefault(f) ?? [])))),
+        ];
 
     private static List<Part> PartsOf(IReadOnlyList<CSharpFile> files) => SourceDepth.WithLargeStack(() =>
     {

@@ -18,6 +18,12 @@ public sealed record GhidraExport
     public int FunctionCount { get; init; }
     public bool Truncated { get; init; }
 
+    /// <summary>How many functions the script took back, because Ghidra then changed others that it had found before.</summary>
+    public int FunctionsUndone { get; init; }
+
+    /// <summary>Addresses that look like code and that the program hands over, but where neither Ghidra nor the script made a function. Those of <see cref="FunctionsUndone"/> are not among them.</summary>
+    public IReadOnlyList<AddressWithoutFunction> AddressesWithoutFunction { get; init; } = [];
+
     /// <summary>Whether Ghidra loaded the program's debug file (PDB).</summary>
     public bool DebugFileLoaded { get; init; }
 
@@ -51,7 +57,7 @@ public static class GhidraExportParser
                     Name = name,
                     FullName = fullName == name ? null : fullName,
                     Signature = NullIfEmpty(Str(f, "signature")),
-                    IsGeneratedName = Str(f, "nameSource") == "DEFAULT",
+                    IsGeneratedName = Str(f, "nameSource") == "DEFAULT" || EngineNames.IsHandler(name),
                     Origin = FunctionOrigin.Of(sourcePath, Bool(f, "functionId"), fullName),
                     // The folder can hold the name of a person, so it goes no further than this.
                     SourceFile = NullIfEmpty(sourcePath[(sourcePath.LastIndexOfAny(['/', '\\']) + 1)..]),
@@ -61,6 +67,7 @@ public static class GhidraExportParser
                     IsExternal = Bool(f, "isExternal"),
                     Callers = StrList(f, "callers"),
                     Callees = StrList(f, "callees"),
+                    HandedOverBy = f.TryGetProperty("handedOverBy", out _) ? StrList(f, "handedOverBy") : null,
                     ReferencedStrings = StrList(f, "strings"),
                     Pseudocode = f.TryGetProperty("pseudocode", out var pc) && pc.ValueKind == JsonValueKind.String ? pc.GetString() : null,
                     Status = f.TryGetProperty("decompileError", out var failure) && failure.ValueKind == JsonValueKind.String ? "failed" : null,
@@ -97,6 +104,9 @@ public static class GhidraExportParser
             Externals = externals,
             FunctionCount = root.TryGetProperty("functionCount", out var fc) && fc.TryGetInt32(out var count) ? count : functions.Count,
             Truncated = Bool(root, "truncated"),
+            FunctionsUndone = root.TryGetProperty("functionsUndone", out var fu) && fu.TryGetInt32(out var undone) ? undone : 0,
+            AddressesWithoutFunction = root.TryGetProperty("addressesWithoutFunction", out var without) && without.ValueKind == JsonValueKind.Array
+                ? [.. without.EnumerateArray().Where(a => Str(a, "address").Length > 0).Select(a => new AddressWithoutFunction(Str(a, "address"), StrList(a, "handedOverBy")))] : [],
             DebugFileLoaded = Bool(program, "pdbLoaded"),
             Starts = root.TryGetProperty("starts", out _) ? Addresses(StrList(root, "starts")) : StartsOf(functions),
         };
@@ -104,7 +114,7 @@ public static class GhidraExportParser
 
     private static List<NativeFunction> WithoutPathsInNames(List<NativeFunction> functions)
     {
-        var paths = new NamePaths(functions.SelectMany(f => f.Callers.Concat(f.Callees).Append(f.Name).Append(f.FullName ?? string.Empty).Append(f.Signature ?? string.Empty)));
+        var paths = new NamePaths(functions.SelectMany(f => f.Callers.Concat(f.Callees).Concat(f.HandedOverBy ?? []).Append(f.Name).Append(f.FullName ?? string.Empty).Append(f.Signature ?? string.Empty)));
         return functions.ConvertAll(f => f with
         {
             Name = NamePaths.CutName(f.Name),
@@ -112,6 +122,7 @@ public static class GhidraExportParser
             Signature = f.Signature is null ? null : NamePaths.CutSignature(f.Signature, f.Name),
             Callers = [.. f.Callers.Select(NamePaths.CutName)],
             Callees = [.. f.Callees.Select(NamePaths.CutName)],
+            HandedOverBy = f.HandedOverBy?.Select(NamePaths.CutName).ToList(),
             Pseudocode = f.Pseudocode is null ? null : paths.CutCode(f.Pseudocode),
         });
     }

@@ -41,7 +41,7 @@ internal static class NativeCommand
         var projectOption = new Option<string>("--project") { Description = "Project name", Required = true };
         var binaryOption = new Option<FileInfo[]>("--binary") { Description = "Binary file(s) to analyze (repeatable). Default: native libraries found under the project's apk/ directory", AllowMultipleArgumentsPerToken = true };
         var appOption = new Option<DirectoryInfo?>("--app") { Description = "Application folder: list and classify every file, then give each to the analyzer for its kind (native code, .NET, Electron), main programs first" };
-        var programOption = new Option<FileInfo?>("--program") { Description = "One .NET program in a folder that can hold others: analyzes it, the assemblies next to it that it refers to, and its settings file. All other files are only counted" };
+        var programOption = new Option<FileInfo?>("--program") { Description = "One program for Windows (.NET, C or C++) in a folder that can hold others: analyzes it and the files next to it that it refers to, and copies the settings file of a .NET program. All other files are only counted" };
         var maxFilesOption = InRange(new Option<int>("--max-files") { Description = "With --app or --program, the maximum number of files of each kind (native, .NET, Electron) to analyze (0 only lists the files). Files over it keep earlier results when they are unchanged", DefaultValueFactory = _ => AppInventoryScanner.DefaultMaxFiles }, 0, int.MaxValue);
         var engineOption = new Option<NativeEngine>("--engine") { Description = "Decompiler engine for native code: auto (zword if found, else Ghidra, else static only; for 32-bit Windows programs Ghidra first, then zword), zword, ghidra, or none (no external tool at all, ilspycmd included)", DefaultValueFactory = _ => NativeEngine.Auto };
         engineOption.Validators.Add(RejectNumericEngine);
@@ -53,7 +53,7 @@ internal static class NativeCommand
         var acceptMissingOption = new Option<bool>("--accept-missing") { Description = "With --app or --program, go on when most of the files that were analyzed before are gone, or when the project holds another program, and remove their results" };
         var ghidraPathOption = new Option<string?>("--ghidra-path") { Description = "Ghidra install dir or analyzeHeadless path (default: PRYBAR_GHIDRA_PATH / GHIDRA_INSTALL_DIR / PATH)" };
         var noGhidraOption = new Option<bool>("--no-ghidra") { Description = "Never use Ghidra, not for 32-bit Windows programs and not as the fallback when zword fails" };
-        var decompileOption = new Option<bool>("--decompile") { Description = "Export decompiled pseudocode per function (requires zword or Ghidra)" };
+        var decompileOption = new Option<bool>("--decompile") { Description = "Export decompiled pseudocode per function (requires zword or Ghidra). Always on for a C or C++ program with --program" };
         var maxFunctionsOption = new Option<int>("--max-functions") { Description = "Maximum functions to keep per binary", DefaultValueFactory = _ => 2000 };
         var noCacheOption = new Option<bool>("--no-cache") { Description = "Analyze again: ignore cached results, and give zword an empty temporary store" };
         var languageOption = new Option<string?>("--language") { Description = "Ghidra language id override when auto-detection picks the wrong processor (e.g. ARM:LE:32:v8)" };
@@ -110,6 +110,8 @@ internal static class NativeCommand
             if (appFolder?.Exists == false)
                 throw new CliException($"Folder not found: {appFolder.FullName}. Nothing was analyzed.");
             var program = programFile is null ? null : NativeProgram.Find(programFile);
+            if (program is { IsNative: true })
+                options = options with { Decompile = true };
             var source = appFolder?.FullName ?? programFile?.FullName;
 
             using var scope = services.CreateScope();
@@ -202,6 +204,8 @@ internal static class NativeCommand
                 await Console.Error.WriteLineAsync($"Error: {selection.Error} Running static providers only.").ConfigureAwait(false);
             else
                 Console.WriteLine(DescribeSelection(options, selection));
+            if (program?.WhyNoSpecification(selection) is { } noSpecification)
+                Print(noSpecification);
 
             if (options.ZwordPath is null && options.Engine is NativeEngine.Auto or NativeEngine.Zword && ZwordLocator.EnvironmentWarning() is { } warning)
                 await Console.Error.WriteLineAsync($"Warning: {warning}").ConfigureAwait(false);
@@ -248,6 +252,8 @@ internal static class NativeCommand
                         info = await results.WhileAsync(analysis, ct).ConfigureAwait(false);
                         var analyzed = info;
                         info = copies.Describe(EarlierResults.Keep(before, info));
+                        if (program is not null && file is not null)
+                            info = program.AddLimitations(info, file);
                         engineFailed |= app is null && EngineFailed(options.Engine, analyzed);
                     }
 #pragma warning disable CA1031 // One damaged file must not lose the results of the others; the reason is recorded.

@@ -2,11 +2,15 @@ using System.Net;
 using System.Text.RegularExpressions;
 using Prybar.Core.Models;
 using Prybar.Export.Generators;
+using Prybar.Native;
 using Prybar.Specification.Facts;
 
 namespace Prybar.Specification.Documents;
 
-/// <summary>How the program is built, for the person who builds a new one.</summary>
+/// <summary>
+/// How the program is built, for the person who builds a new one. What is different for a program in C or C++ is in
+/// DesignDocument.Native.cs.
+/// </summary>
 public static partial class DesignDocument
 {
     private const int ShownGroups = 40;
@@ -18,14 +22,24 @@ public static partial class DesignDocument
     {
         var parts = new DocumentParts(input);
         parts.Start("how it is built", $"This document says how {parts.Program} is built today, for whoever builds a new version. It is more technical than `prd.md`, which says what the program does.");
-        Overview(parts);
+        if (parts.Native is null)
+            Overview(parts);
+        else
+            NativeOverview(parts, parts.Native);
         ProgramFile(parts);
         HowItRuns(parts);
+        if (parts.Native is not null)
+            Resources(parts);
         Components(parts);
         Data(parts);
         Interfaces(parts);
+        if (parts.Native is not null)
+            UsesOfWindows(parts);
         Configuration(parts);
-        Platform(parts);
+        if (parts.Native is null)
+            Platform(parts);
+        else
+            NativePlatform(parts);
         parts.NotKnown();
         parts.Coverage();
         parts.Evidence();
@@ -102,42 +116,64 @@ public static partial class DesignDocument
         parts.Paragraph("### Steps");
         var steps = parts.Facts(FactKind.Step);
         if (steps.Count == 0)
-            parts.Paragraph("The order of its steps was not found. Coverage says why, when that is known.");
+            parts.Paragraph(IsStartKnown(parts) ? "The start of the program is known, but Prybar made no list of its steps. An entry above or under Components can describe them." : "The order of its steps was not found. Coverage says why, when that is known.");
         foreach (var step in steps)
         {
-            parts.Paragraph($"The program starts in {DocumentParts.Code(step.Subject)}, which calls these parts of the program in this order, {DocumentParts.FromCode} ({parts.Cite(step.Id)}):");
+            parts.Paragraph($"The program starts in {DocumentParts.Code(step.Subject)}, which {(parts.Native is null ? "calls these parts of the program in this order" : "makes these calls in the order of the code")}, {DocumentParts.FromCode} ({parts.Cite(step.Id)}):");
             var names = step.Value.Split(EntryPointFacts.Then);
             foreach (var (index, name) in names.Take(ShownGroups).Index())
                 parts.Line($"{index + 1}. {StepOf(name)}");
             parts.Line();
             if (names.Length > ShownGroups)
                 parts.Paragraph($"{names.Length - ShownGroups} more steps are in spec/spec.json.");
-            parts.Paragraph("An error, or a part that ends the program, can end this order early.");
+            if (parts.Native is not null)
+                parts.Paragraph("These are only the calls of functions that can be the program's own. Functions that it hands over to others, such as the one that handles the messages of a window or the work of a thread, are not among them, and they can do most of the work. Of the calls of Windows only those that Prybar knows are listed, and none of libraries.");
+            parts.Paragraph("An error, or a part that ends the program, can end this order early." + (parts.Native is null ? "" : " Loops and jumps can change this order."));
         }
 
         parts.Paragraph("### Arguments");
         parts.Paragraph("Arguments are what is typed after the name of the program to start it.");
         parts.List(parts.Facts(FactKind.Argument).GroupBy(f => f.Value, StringComparer.Ordinal).OrderBy(g => g.Key.Length).ThenBy(g => g.Key, StringComparer.Ordinal)
-            .Select(g => $"{parts.Cite([.. g])}: {DocumentParts.Prose(g.Key)}, read by {string.Join(" and ", g.Take(ShownGroups).Select(f => $"{DocumentParts.Code(f.Quote)} in {DocumentParts.Code(f.Subject)}"))}{(g.Count() > ShownGroups ? $" and {g.Count() - ShownGroups} more" : "")}"), "None were found.");
+            .Select(g => $"{parts.Cite([.. g])}: {DocumentParts.Prose(g.Key)}, read by {string.Join(" and ", g.Take(ShownGroups).Select(f => $"{DocumentParts.Code(f.Quote)} in {DocumentParts.Code(f.Subject)}"))}{(g.Count() > ShownGroups ? $" and {g.Count() - ShownGroups} more" : "")}"), parts.Native is null ? "None were found." : "Prybar does not look for them in a program of this kind. What an AI agent found in the code is under Interfaces and external systems.");
 
         parts.Paragraph("### Texts that it can show");
         var messages = parts.Facts(FactKind.Message);
-        if (messages.Count > 0)
+        if (messages.Count > 0 && parts.Native is not null)
+            parts.Paragraph($"{DocumentParts.FromCode}. When each one appears is not said here. A part such as %s or %d stands for a value that the program fills in.{DocumentParts.BlanksOf(messages)}{(IsOriginUnknown(parts) ? " " + UnknownOrigin : "")}");
+        else if (messages.Count > 0)
             parts.Paragraph("*observed*: these texts are in the program. When each one appears is not said here. {…} stands for a value that the program fills in.");
         parts.List(parts.Grouped(messages, ShownGroups), "None were found.");
+        if (parts.Native is not null)
+        {
+            parts.Paragraph($"Texts in the resources of the file, such as those of windows and menus, are under {ResourcesTitle}.");
+            OtherTexts(parts);
+        }
 
         parts.Paragraph("### Errors and exit codes");
         var failures = parts.Facts(FactKind.Failure);
         // Prybar recognizes only some ways to set an exit code.
         var ofAgents = parts.Facts(FactKind.Code).Where(f => ExitCode().IsMatch(f.Quote) || ExitCode().IsMatch(f.Value)).ToList();
         if (failures.Count + ofAgents.Count > 0)
-            parts.Paragraph($"{DocumentParts.FromCode}. An exit code is the number that a program gives back when it ends; 0 usually means that all went well. \"throws\" means that a part stops with this error, and \"catches\" that a part takes over after it.");
-        parts.List([
+            parts.Paragraph($"{DocumentParts.FromCode}. An exit code is the number that a program gives back when it ends; 0 usually means that all went well.{(parts.Native is not null ? "" : " \"throws\" means that a part stops with this error, and \"catches\" that a part takes over after it.")}");
+        var isOfOthers = IsErrorOfOthers(parts);
+        var ofOthers = failures.Concat(ofAgents).Any(isOfOthers);
+        if (!ofOthers || !failures.Concat(ofAgents).All(isOfOthers))
+            parts.List(Errors(parts, [.. ofAgents.Where(f => !isOfOthers(f))], failures.Where(f => !isOfOthers(f))), "None were found.");
+        if (ofOthers)
+        {
+            parts.Paragraph(NotOwnTitle);
+            parts.List(Errors(parts, [.. ofAgents.Where(isOfOthers)], failures.Where(isOfOthers)));
+        }
+        if (parts.Native is not null)
+            parts.Paragraph("Prybar does not recognize an exit code that `main` gives back, or one that the program works out. When an AI agent found one, it is above or in `prd.md`.");
+    }
+
+    private static IEnumerable<string> Errors(DocumentParts parts, List<SpecFact> ofAgents, IEnumerable<SpecFact> failures) =>
+        [
             .. ofAgents.Take(ShownGroups).Select(f => $"{parts.Cite(f.Id)}: {parts.Sentence(f.Value)} Found by an AI agent in {DocumentParts.Code(f.Subject)}: {DocumentParts.Code(f.Quote)}"),
             .. ofAgents.Count > ShownGroups ? [$"{ofAgents.Count - ShownGroups} more of an AI agent are in spec/spec.json."] : (string[])[],
             .. parts.Grouped(failures.OrderBy(OrderOf), ShownGroups),
-        ], "None were found.");
-    }
+        ];
 
     [GeneratedRegex(@"exit[ _]?code|\bexit\(", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex ExitCode();
@@ -161,6 +197,11 @@ public static partial class DesignDocument
         parts.Section("Components");
         if (!Entries(parts, DesignKind.Component))
             parts.Paragraph("No component is described.");
+        if (parts.Native is not null)
+        {
+            parts.Paragraph("The libraries that it needs are under Platform.");
+            return;
+        }
         parts.Paragraph("Libraries that it was built with, *observed* in the program file:");
         var references = parts.Facts(FactKind.Reference).GroupBy(r => r.Value, StringComparer.Ordinal).ToList();
         var notes = parts.Facts(FactKind.Platform);
@@ -176,7 +217,9 @@ public static partial class DesignDocument
         Entries(parts, DesignKind.Data);
         var tables = parts.Facts(FactKind.Table);
         var procedures = parts.Facts(FactKind.Procedure);
-        if (tables.Count + procedures.Count == 0)
+        if (parts.Native is not null)
+            parts.Paragraph("Prybar does not look for tables and database commands in a program of this kind. Files that it uses are under What it uses of Windows.");
+        else if (tables.Count + procedures.Count == 0)
             parts.Paragraph("The code describes no tables or procedures.");
         else
             parts.Paragraph($"The tables and procedures below are {DocumentParts.FromCode}. They are what the program expects. The real database can differ. \"read\" and \"written\" mean that the code has statements that do it, not that a run does it.");
@@ -229,7 +272,7 @@ public static partial class DesignDocument
         foreach (var (kind, title) in new[]
         {
             (FactKind.Address, "Addresses in its files, *observed*. Whether it uses them is not known:"),
-            (FactKind.NativeCall, "Functions of the system or of other libraries that it declares, *observed*. Whether it calls them is not known:"),
+            (FactKind.NativeCall, parts.Native is not null ? "Functions of Windows and of other libraries in its import tables, *observed*. Whether it calls them is not said here:" : "Functions of the system or of other libraries that it declares, *observed*. Whether it calls them is not known:"),
         })
         {
             var facts = parts.Facts(kind);
@@ -237,7 +280,7 @@ public static partial class DesignDocument
                 continue;
             any = true;
             parts.Paragraph(title);
-            parts.List(parts.Grouped(facts, ShownGroups));
+            parts.List(kind == FactKind.NativeCall && parts.Native is not null ? ByLibrary(parts, facts) : parts.Grouped(facts, ShownGroups));
         }
         var others = Elsewhere(parts);
         if (others.Count > 0)
@@ -247,7 +290,7 @@ public static partial class DesignDocument
         }
         else if (!any)
         {
-            parts.Paragraph("None were found. An address that the program puts together while it runs is not recognized.");
+            parts.Paragraph("None were found. An address that the program puts together while it runs is not recognized." + (parts.Native is null ? "" : " Coverage says when the import tables were not read."));
         }
     }
 
@@ -271,7 +314,7 @@ public static partial class DesignDocument
     }
 
     /// <summary>A web address, a folder on another computer, a mail address, or a number that a computer can have.</summary>
-    [GeneratedRegex(@"\b[a-z][a-z0-9+.-]*://[^/\s]|(?<!\\)\\\\[\w.-]+\\\w|[\w.+-]+@[\w-]+\.\w|(?<![\w.])(?:[0-9]{1,3}\.){3}[0-9]{1,3}(?::[0-9]+|(?![\w.]))", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"\b[a-z][a-z0-9+.-]{0,40}://[^/\s]|(?<!\\)\\\\[\w.-]+\\\w|(?<![\w.+-])(?>[\w.+-]+)@(?>[\w-]+)\.\w|(?<![\w.])(?:[0-9]{1,3}\.){3}[0-9]{1,3}(?::[0-9]+|(?![\w.]))", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex Address();
 
     /// <summary>A name with four parts begins with a server, and these functions open one.</summary>
@@ -288,7 +331,7 @@ public static partial class DesignDocument
         parts.List([
             .. settings.Take(ShownSettings).Select(s => $"{parts.Cite(s.Id)}: {DocumentParts.Code(s.Subject)} is {ValueOf(s)}"),
             .. settings.Count > ShownSettings ? [$"{settings.Count - ShownSettings} more are in spec/spec.json."] : (string[])[],
-        ], "No settings file with settings was found.");
+        ], parts.Native is null ? "No settings file with settings was found." : $"No settings file was read. {(EvidenceCopies.OpenAbout(parts.Input.Knowledge).Any(EvidenceCopies.IsSettingsLike) ? "Coverage names a file that looks like one. " : "")}Settings in the registry, in .ini files or in the environment are under What it uses of Windows.");
     }
 
     private static string ValueOf(SpecFact setting)

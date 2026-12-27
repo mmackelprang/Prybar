@@ -92,6 +92,7 @@ public static class EarlierResults
             {
                 Functions = earlier.Functions,
                 FunctionTotal = earlier.FunctionTotal,
+                AddressesWithoutFunction = earlier.AddressesWithoutFunction,
                 // It says where the names of these functions are from. Older knowledge has no such entry.
                 DebugFile = foundSince is { State: DebugFileState.Used } ? foundSince with { State = DebugFileState.NotUsed } : foundSince ?? earlier.DebugFile ?? fresh.DebugFile,
                 // The question an engine failure raises is answered by the functions that were kept.
@@ -119,6 +120,7 @@ public static class EarlierResults
         {
             Functions = [],
             FunctionTotal = null,
+            AddressesWithoutFunction = null,
             Evidence = evidence,
             Limitations = fresh.Limitations.Except(fresh.Engine?.FunctionNotes ?? [], StringComparer.Ordinal).ToList(),
             Providers = fresh.Providers.Where(p => !EngineProviders.Contains(p, StringComparer.Ordinal) || (p == "zword" && evidence.Any(IsTables))).ToList(),

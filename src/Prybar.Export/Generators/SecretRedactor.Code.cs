@@ -1,3 +1,4 @@
+using System.Text;
 using System.Text.RegularExpressions;
 
 namespace Prybar.Export.Generators;
@@ -20,7 +21,7 @@ internal static partial class SecretRedactor
     /// secret. It knows no language: it only follows brackets and a few operators that C#, C and JavaScript share, so
     /// it also reads one line or a part that was cut. Each token is looked at once.
     /// </summary>
-    private sealed class CodeNames(List<(int Start, int End)> secrets, ISet<string>? found, bool isTraffic = false)
+    private sealed class CodeNames(List<(int Start, int End)> secrets, ISet<string>? found, bool isTraffic = false, bool isPseudocode = false, ISet<string>? passwords = null)
     {
         /// <summary>What is inside one pair of brackets.</summary>
         private sealed class Frame
@@ -73,6 +74,14 @@ internal static partial class SecretRedactor
             public string? PreviousName { get; set; }
             public Literal? PreviousText { get; set; }
             public List<(int Index, Literal Text)> Texts { get; } = [];
+
+            /// <summary>In pseudocode, the texts that can be the value of an argument, also as a branch of <c>?:</c>. The place counts every comma.</summary>
+            public List<(int Place, Literal Text)> Values { get; } = [];
+            public int Place { get; set; }
+
+            /// <summary>Where the argument begins, and the code of the second one when <see cref="WindowsCalls.HasPasswordOption"/> asks for it.</summary>
+            public int ArgumentStart { get; set; }
+            public string Second { get; set; } = "";
         }
 
         private readonly List<Frame> _frames = [new Frame { Open = '{' }];
@@ -144,6 +153,8 @@ internal static partial class SecretRedactor
                 _in.Text = _in.Tokens == 1 ? text : null;
             }
             _in.LastText = text;
+            if (isPseudocode && _in.Open == '(' && _in.Compared is null)
+                _in.Values.Add((_in.Place, text));
             if (isAdded && _wasSecret)
                 Add(text);
             else if (isTraffic && isAdded && _before == '+' && EndsWithName().Match(before?.Value ?? "") is { Success: true } name && Check(name.Groups["name"].Value, text))
@@ -172,6 +183,9 @@ internal static partial class SecretRedactor
             }
             if (c is '$' or '@' or '#' or '\\')
                 return 1;
+            // A cast says nothing about the text behind it.
+            if (isPseudocode && c == '(' && _in is { Open: '(', Tokens: 0 } && CastOfText().Match(code, at) is { Success: true } cast)
+                return cast.Length;
             if (c != '(')
                 EndComparison();
             var length = 1;
@@ -225,6 +239,12 @@ internal static partial class SecretRedactor
                     break;
                 case ',':
                     EndPart();
+                    if (isPseudocode && _in.Open == '(')
+                    {
+                        if (_in is { Place: 1, Callee: { } called } && WindowsCalls.HasPasswordOption(called))
+                            _in.Second = code[_in.ArgumentStart..at];
+                        (_in.Place, _in.ArgumentStart) = (_in.Place + 1, at + 1);
+                    }
                     break;
                 case ';':
                     Declare();
@@ -232,6 +252,7 @@ internal static partial class SecretRedactor
                     break;
                 case '(' or '[' or '{':
                     Open(c, isTraffic && c == '{' && _before == '=' && TextInBraces().IsMatch(code.AsSpan(at, Math.Min(code.Length - at, MaxExpression))));
+                    _in.ArgumentStart = at + 1;
                     break;
                 case ')' or ']' or '}':
                     Close(c);
@@ -423,6 +444,8 @@ internal static partial class SecretRedactor
         {
             if (_in.IsElement && _in is { Count: 2, FirstText: { } key, PreviousText: { } value })
                 CheckPair(key, null, value);
+            if (_in.Values.Count > 0)
+                CheckArguments();
             if (_in.Open != '(' || _in.Callee is not { } callee)
                 return;
             if (_in.ReceiverText is { } receiver && _in.PreviousName is { } other)
@@ -441,6 +464,92 @@ internal static partial class SecretRedactor
             {
                 Check(callee[setter.Length..], given);
             }
+        }
+
+        // ── Arguments in pseudocode ──────────────────────────────────────────
+
+        /// <summary>How many formats of one call are read. More are no code of a program, and each costs the time for its values again.</summary>
+        private const int MaxFormats = 4;
+
+        /// <summary>Finds what only its place in the call shows to be a secret.</summary>
+        private void CheckArguments()
+        {
+            var values = _in.Values.ToLookup(v => v.Place, v => v.Text);
+            foreach (var (place, format) in _in.Values.Where(v => v.Text.Value.Contains('%', StringComparison.Ordinal) && FormatPlace().IsMatch(v.Text.Value)).Take(MaxFormats))
+                CheckFormat(values, place, format.Value);
+            if (_in.Callee is not { } callee)
+                return;
+            // InternetConnectA(h, "server", 21, "user", "password", 1, 0, 0): only the parameter says what it is.
+            if (WindowsCalls.PasswordsOf(callee, i => i == 1 ? _in.Second : "") is { Count: > 0 } places)
+            {
+                foreach (var text in places.SelectMany(p => values[p]).Where(t => !string.IsNullOrWhiteSpace(t.Value)))
+                    AddPassword(text, isEverywhere: !WindowsCalls.CanBeOther(callee));
+            }
+            // RegSetValueExA(hKey, "Password", 0, 1, "value", 6)
+            if (WindowsCalls.StoreOf(callee) is var (names, data) && names.SelectMany(n => values[n]).FirstOrDefault(t => t.Value.Length > 0) is { } key)
+            {
+                var name = key.Value[(key.Value.LastIndexOf('\\') + 1)..];
+                // As for a format: "enabled" can stand under such a name, and in many other texts too.
+                foreach (var text in values[data].Where(t => SecretNames.WordsOf(name).Count <= MaxNameWords && Check(name, t) && t.Value.AsSpan().IndexOfAnyExcept(LettersAndSpace) >= 0))
+                    passwords?.Add(text.Value);
+            }
+        }
+
+        /// <summary>
+        /// Puts the values into the format, as the program does, and looks at what comes out. So the same rules decide as for a
+        /// text that stands in the program as a whole.
+        /// </summary>
+        private void CheckFormat(ILookup<int, Literal> given, int place, string format)
+        {
+            var made = new StringBuilder();
+            var values = new List<(int Start, int End, List<Literal> Literals)>();
+            var done = 0;
+            foreach (Match match in FormatPlace().Matches(format))
+            {
+                made.Append(format, done, match.Index - done);
+                done = match.Index + match.Length;
+                if (match.Value == "%%")
+                {
+                    made.Append('%');
+                    continue;
+                }
+                place += 1 + match.Value.Count(c => c == '*');
+                var start = made.Length;
+                if (given[place].ToList() is [var value, ..] literals)
+                {
+                    made.Append(value.Value);
+                    values.Add((start, made.Length, literals));
+                }
+                else
+                {
+                    made.Append(match.Value);
+                }
+            }
+            if (values.Count == 0)
+                return;
+            made.Append(format, done, format.Length - done);
+            var text = made.ToString();
+            var parts = Find(text);
+            parts.Sort();
+            var (next, upTo) = (0, 0);
+            foreach (var (start, end, literals) in values.Where(v => v.End > v.Start))
+            {
+                var before = text[Math.Max(0, start - MaxName)..start];
+                var value = text[start..end];
+                for (; next < parts.Count && parts[next].Start < end; next++)
+                    upTo = Math.Max(upTo, parts[next].End);
+                if (upTo > start || (EndsWithName().Match(before) is { Success: true } name && SecretNames.Of(name.Groups["name"].Value) == NameKind.Secret && !IsPlaceholder(value.Trim())))
+                    literals.ForEach(l => AddPassword(l, isEverywhere: !before.EndsWith("//", StringComparison.Ordinal))); // The user stands before the password.
+                else if (EndsWithStrongName().IsMatch(before) && !IsPlaceholder(value.Trim()) && !IsMessage(value))
+                    literals.ForEach(l => AddPassword(l, isEverywhere: value.AsSpan().IndexOfAnyExcept(LettersAndSpace) >= 0)); // "password %s", "changed"
+            }
+        }
+
+        private void AddPassword(Literal text, bool isEverywhere)
+        {
+            Add(text);
+            if (isEverywhere && !string.IsNullOrWhiteSpace(text.Value))
+                passwords?.Add(text.Value);
         }
 
         /// <summary>The number is limited, because each bracket around them hands them on.</summary>
@@ -468,7 +577,7 @@ internal static partial class SecretRedactor
 
         private bool Check(string? name, Literal text)
         {
-            if (name is null || !IsSecretInCode(name, text, isTraffic))
+            if (name is null || (isPseudocode && NameOfEngine().IsMatch(name)) || !IsSecretInCode(name, text, isTraffic))
                 return false;
             foreach (var part in text.Parts)
                 Add(part);
@@ -483,6 +592,28 @@ internal static partial class SecretRedactor
             found?.Add(text.Value);
         }
     }
+
+    /// <summary>What is read before a value in a format.</summary>
+    private const int MaxName = 100;
+
+    /// <summary>What <c>printf</c> and its relatives put a value in the place of.</summary>
+    [GeneratedRegex(@"%(?:%|[-+ #0]{0,5}(?:\*|[0-9]{1,6})?(?:\.(?:\*|[0-9]{0,6}))?(?:hh|ll|I64|I32|[hlLzjtwI])?[a-zA-Z])", Options, TimeLimit)]
+    private static partial Regex FormatPlace();
+
+    /// <summary>Without a sign between them, only a name that means nothing else counts, as in <c>password %s</c>.</summary>
+    [GeneratedRegex(Keyword + @"(?<=\k<strong>[0-9]{0,3})[ \t]{1,5}[""'(\[]?$", Options | RegexOptions.IgnoreCase | RegexOptions.ExplicitCapture, TimeLimit)]
+    private static partial Regex EndsWithStrongName();
+
+    /// <summary>Types in brackets before a text, as in <c>(BYTE *)"text"</c>.</summary>
+    [GeneratedRegex(@"\G(?>(?:\(\s{0,5}[A-Za-z_]\w{0,60}(?:\s{1,5}[A-Za-z_]\w{0,60}){0,3}[\s*]{0,10}\)\s{0,40}){1,3})(?=(?:L|u8?|U)?"")", Options, TimeLimit)]
+    private static partial Regex CastOfText();
+
+    /// <summary>
+    /// Ghidra names a variable by its type: <c>pwVar5</c> and <c>pwStack_24</c> are pointers to wide characters, and no
+    /// passwords. No other type gives a name that reads like a secret, so this is the only exception.
+    /// </summary>
+    [GeneratedRegex(@"^p+w(?:Var[0-9]{1,6}|Stack_[0-9a-f]{1,8})$", WholeValue)]
+    private static partial Regex NameOfEngine();
 
     private static HashSet<string> Set(string words) => new(words.Split(' '), StringComparer.Ordinal);
 

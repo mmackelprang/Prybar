@@ -5,8 +5,9 @@ using System.Text.RegularExpressions;
 namespace Prybar.Native.DotNet;
 
 /// <summary>
-/// What a .NET program file states about its own build, from its headers and attributes. The file is only read. All texts
-/// are those of the program and can hold anything.
+/// What a program file states about its own build: a .NET one by its headers and attributes (<see cref="Read"/>), a native
+/// one by its headers and version resource (<see cref="PeImage.Build"/>). The file is only read. All texts are those of the
+/// program and can hold anything.
 /// </summary>
 public sealed partial record ProgramBuild
 {
@@ -27,6 +28,12 @@ public sealed partial record ProgramBuild
 
     /// <summary>False for a build for debugging, and null when the program does not say.</summary>
     public bool? IsOptimized { get; init; }
+
+    /// <summary>For a native program only. That of a .NET program is read where it is shown.</summary>
+    public string? FileVersion { get; init; }
+
+    /// <summary>For a native program only: true when its header asks for a console, and false when it asks for windows. Null for a library and for anything else.</summary>
+    public bool? IsConsole { get; init; }
     public string? Product { get; init; }
     public string? Company { get; init; }
     public string? Copyright { get; init; }
@@ -160,6 +167,17 @@ public sealed partial record ProgramBuild
         {
             return null;
         }
+    }
+
+    /// <summary>A text in the form in which it is stored: null when there is none, or when it is too long, which is a problem.</summary>
+    internal static string? Shown(string? text, string what, List<string> problems)
+    {
+        if (string.IsNullOrWhiteSpace(text))
+            return null;
+        if (text.Length <= MaxText)
+            return OneLine(text);
+        problems.Add($"the {what}, because it is too long");
+        return null;
     }
 
     private static string OneLine(string text) => LineBreaks().Replace(text.Trim(), " ");

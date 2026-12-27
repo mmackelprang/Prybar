@@ -142,6 +142,17 @@ internal static partial class SecretRedactor
         return found;
     }
 
+    /// <summary>
+    /// The texts in pseudocode that a format, a function of Windows or a name in the registry shows to be passwords. They are
+    /// passwords at every other place too.
+    /// </summary>
+    public static HashSet<string> PasswordsIn(string pseudocode)
+    {
+        var passwords = new HashSet<string>(StringComparer.Ordinal);
+        OrHide(() => RedactLiterals(pseudocode, passwords: passwords));
+        return passwords;
+    }
+
     /// <summary>Hides everything when a pattern runs out of time: a gap in the output is better than a leak or a crash.</summary>
     internal static string OrHide(Func<string> redact)
     {
@@ -159,12 +170,12 @@ internal static partial class SecretRedactor
     /// Reads each literal as the text it stands for. Literals with only spaces between them are one text: zword ends a
     /// literal after <c>\x2f</c> when the next letter could be read as a hexadecimal digit.
     /// </summary>
-    private static string RedactLiterals(string code, ISet<string>? found = null, bool isCSharp = false)
+    private static string RedactLiterals(string code, ISet<string>? found = null, bool isCSharp = false, ISet<string>? passwords = null)
     {
         var secrets = new List<(int Start, int End)>();
         var text = new StringBuilder();
         var positions = new List<int>();
-        var names = new CodeNames(secrets, found);
+        var names = new CodeNames(secrets, found, isPseudocode: !isCSharp, passwords: passwords);
         for (var i = 0; i < code.Length;)
         {
             // Not a literal, but a character: '"' or '('.
@@ -191,9 +202,13 @@ internal static partial class SecretRedactor
                     var start = i;
                     while (i < code.Length && (char.IsLetterOrDigit(code[i]) || code[i] == '_'))
                         i++;
+                    // _LogonUserA@24( is the name of an import.
+                    var length = Math.Min(i - start, 200);
+                    if (!isCSharp && i < code.Length && code[i] == '@' && Decoration().Match(code, i) is { Success: true } decoration)
+                        i += decoration.Length;
                     // The L of L"text" is no name.
                     if (i == code.Length || code[i] != '"')
-                        names.Word(code[start..Math.Min(i, start + 200)]);
+                        names.Word(code.Substring(start, length));
                 }
                 else
                 {
@@ -235,6 +250,9 @@ internal static partial class SecretRedactor
         names.End();
         return Hide(code, secrets);
     }
+
+    [GeneratedRegex(@"\G@[0-9]{1,3}(?=\s{0,40}\()", Options, TimeLimit)]
+    private static partial Regex Decoration();
 
     /// <summary>The position behind <c>'x'</c>, <c>'\n'</c> or <c>'\u0041'</c>, or -1 for another use of the quote.</summary>
     private static int CharacterEnd(string code, int i)
@@ -570,7 +588,11 @@ internal static partial class SecretRedactor
     private static bool IsBeforeName(string text, int at) =>
         (at < text.Length && NextName().IsMatch(text.AsSpan(at, Math.Min(42, text.Length - at)))) || ValueEnds.IsBeforeName(text, at);
 
-    private static bool IsPlaceholder(string value)
+    /// <summary>Whether a text that stands in the place of a password is none, or is a word that also stands in other texts, such as "password".</summary>
+    internal static bool IsNoPassword(string value) => value.Length > DecisionLength || IsPlaceholder(value) || SecretNames.Of(value) != NameKind.Ordinary;
+
+    /// <summary>Whether it stands for a value that comes from somewhere else, such as a part of a format.</summary>
+    internal static bool IsPlaceholder(string value)
     {
         // Decompilers print a line break as \n, which is not part of a format.
         if (value.IndexOf('\\', StringComparison.Ordinal) is var escape and > 0 && escape + 1 < value.Length && value[escape + 1] is 'n' or 'r' or 't' or '0')

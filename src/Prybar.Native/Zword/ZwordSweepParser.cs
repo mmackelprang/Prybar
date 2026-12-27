@@ -135,6 +135,43 @@ public static partial class ZwordSweepParser
             ? whole : text + "... (cut by zword)";
     }
 
+    /// <summary>The texts that zword resolved in the pseudocode, with the place of each in the program.</summary>
+    public static IEnumerable<ZwordText> TextsWithAddress(string pseudocode)
+    {
+        ArgumentNullException.ThrowIfNull(pseudocode);
+        return new PseudocodeLiterals(pseudocode).ResolvedTexts().Where(t => t.Address is not null).Select(t => TextOf(pseudocode, t));
+    }
+
+    /// <summary>The pseudocode with the mark in place of some of the texts that have an address.</summary>
+    public static string HideTexts(string pseudocode, Func<ZwordText, bool> isHidden, string mark)
+    {
+        ArgumentNullException.ThrowIfNull(pseudocode);
+        ArgumentNullException.ThrowIfNull(isHidden);
+        var result = new StringBuilder(pseudocode.Length);
+        var done = 0;
+        foreach (var (start, end) in new PseudocodeLiterals(pseudocode).ResolvedTexts().Where(t => t.Address is not null && isHidden(TextOf(pseudocode, t))).SelectMany(t => t.Parts))
+        {
+            result.Append(pseudocode, done, start - done).Append(mark);
+            done = end;
+        }
+        return result.Append(pseudocode, done, pseudocode.Length - done).ToString();
+    }
+
+    private static ZwordText TextOf(string pseudocode, PseudocodeLiterals.Resolved resolved)
+    {
+        var text = ReadText(pseudocode, resolved with { IsCut = false }, null);
+        var address = resolved.Address!.Value;
+        var length = (ulong)(resolved.Length ?? (resolved.IsWide ? text.Length * 2 : Encoding.UTF8.GetByteCount(text)));
+        return new ZwordText(address, text, address > ulong.MaxValue - length ? ulong.MaxValue : address + length, resolved.IsCut);
+    }
+
+    /// <summary>The pseudocode with a space in place of each comment.</summary>
+    public static string WithoutComments(string pseudocode)
+    {
+        ArgumentNullException.ThrowIfNull(pseudocode);
+        return new PseudocodeLiterals(pseudocode).WithoutComments();
+    }
+
     /// <summary>
     /// Names called in the pseudocode. Only indented lines are read, because signatures and declarations start in the
     /// first column. Names with two leading underscores can be zword's own notation for an instruction.
@@ -176,3 +213,10 @@ public static partial class ZwordSweepParser
     [GeneratedRegex(@"(?<![\w$?@:.>~])(?<name>[A-Za-z_$?][\w$?@]*(::~?[\w$?@]+)*)\(", RegexOptions.ExplicitCapture | RegexOptions.CultureInvariant)]
     private static partial Regex CalledName();
 }
+
+/// <summary>A text that zword prints as <c>"text" /* 0xaddress */</c>.</summary>
+/// <param name="Address">Where it begins in the program.</param>
+/// <param name="Text">What zword printed.</param>
+/// <param name="End">The first address behind the whole text.</param>
+/// <param name="IsCut">Whether zword printed only its beginning.</param>
+public sealed record ZwordText(ulong Address, string Text, ulong End, bool IsCut);

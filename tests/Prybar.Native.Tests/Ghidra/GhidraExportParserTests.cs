@@ -108,6 +108,16 @@ public sealed class GhidraExportParserTests
         odd.IsGeneratedName.Should().BeFalse("the script says where a name is from, not its text");
     }
 
+    [Theory]
+    [InlineData("Catch@00401a20", true)]
+    [InlineData("Catch_All@00401a20", true)]
+    [InlineData("Unwind@140001a20", true)]
+    [InlineData("_Sleep@4", false)]
+    [InlineData("Catch@Panel", false)]
+    [InlineData("Unwind", false)]
+    public void Names_of_exception_handlers_are_made_up(string name, bool isMadeUp) =>
+        GhidraExportParser.Parse($$"""{"functions":[{"name":"{{name}}","nameSource":"ANALYSIS","entry":"0x00401a20"}]}""").Functions.Should().ContainSingle().Which.IsGeneratedName.Should().Be(isMadeUp);
+
     [Fact]
     public void Source_file_is_stored_without_its_folder()
     {
@@ -308,5 +318,34 @@ public sealed class GhidraExportParserTests
         function.Origin.Should().Be(CodeOrigin.Unknown);
         function.IsGeneratedName.Should().BeFalse();
         (function.FullName ?? function.Signature ?? function.SourceFile).Should().BeNull();
+    }
+
+    [Fact]
+    public void Functions_that_are_only_handed_over_say_by_which_one()
+    {
+        var functions = GhidraExportParser.Parse("""
+            {"functions":[{"name":"FUN_00401000","entry":"0x00401000","callers":[]},
+              {"name":"FUN_00401200","entry":"0x00401200","callers":[],"handedOverBy":["FUN_00401000","apply<(lambda_at_/home/work/valves/panel.cpp:7:42)>"]},
+              {"name":"FUN_00401300","entry":"0x00401300","callers":["FUN_00401200"],"handedOverBy":[]}]}
+            """).Functions;
+
+        functions[0].HandedOverBy.Should().BeNull("it was there without the script");
+        functions[1].HandedOverBy.Should().HaveCount(2).And.HaveElementAt(0, "FUN_00401000").And.NotContain(n => n.Contains("work", StringComparison.Ordinal));
+        functions[2].HandedOverBy.Should().BeEmpty("another function that the script made calls it");
+    }
+
+    [Fact]
+    public void Functions_that_the_script_took_back_are_counted()
+    {
+        GhidraExportParser.Parse("""{"functions":[],"functionsUndone":2}""").FunctionsUndone.Should().Be(2);
+        GhidraExportParser.Parse("""{"functions":[]}""").FunctionsUndone.Should().Be(0);
+    }
+
+    [Fact]
+    public void Addresses_without_a_function_have_those_that_hand_them_over()
+    {
+        GhidraExportParser.Parse("""{"functions":[],"addressesWithoutFunction":[{"address":"0x00401100","handedOverBy":["0x00401000","0x00401040"]},{"address":"0x00401180","handedOverBy":[]}]}""")
+            .AddressesWithoutFunction.Should().BeEquivalentTo([new AddressWithoutFunction("0x00401100", ["0x00401000", "0x00401040"]), new AddressWithoutFunction("0x00401180", [])]);
+        GhidraExportParser.Parse("""{"functions":[]}""").AddressesWithoutFunction.Should().BeEmpty();
     }
 }

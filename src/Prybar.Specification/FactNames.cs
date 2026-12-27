@@ -19,6 +19,8 @@ public static class FactNames
         FactKind.Address => "addresses",
         FactKind.Platform => "notes on the .NET version",
         FactKind.Code => "facts added by an agent",
+        FactKind.SystemCall => "uses of Windows",
+        FactKind.Text => "texts, also of menus and dialogs",
         _ => kind.ToString(),
     };
 }

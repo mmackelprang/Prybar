@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -8,6 +9,8 @@ using Prybar.Core.Utilities;
 using Prybar.Export;
 using Prybar.Native;
 using Prybar.Native.DotNet;
+using Prybar.Native.Zword;
+using Prybar.Specification.Documents;
 using Prybar.Specification.Facts;
 
 namespace Prybar.Specification;
@@ -15,14 +18,21 @@ namespace Prybar.Specification;
 /// <summary>A copy of a file of the application, in which credentials are hidden.</summary>
 /// <param name="File">Path of the copy inside <c>spec/evidence/</c>, with forward slashes.</param>
 /// <param name="Assembly">The assembly or program that the file belongs to.</param>
-/// <param name="OriginalSha256">Of the bytes of the original file. <c>program.txt</c> and the files in <c>libraries/</c> have none, so they have the hash of the program file that they describe.</param>
+/// <param name="OriginalSha256">Of the bytes of the original file. <c>program.txt</c>, <c>functions.txt</c> and the files in <c>libraries/</c> have none, so they have the hash of the program file that they describe. For pseudocode it is the text before credentials were hidden.</param>
 /// <param name="CopySha256">Of the bytes of the copy.</param>
 /// <param name="BinarySha256">Of the analyzed program file that this was taken from.</param>
 /// <param name="ChangedLines">The lines, counted from 1, whose text is not that of the original.</param>
-public sealed record EvidenceFile(string File, string Assembly, string OriginalSha256, string CopySha256, string BinarySha256, IReadOnlyList<int> ChangedLines);
+public sealed record EvidenceFile(string File, string Assembly, string OriginalSha256, string CopySha256, string BinarySha256, IReadOnlyList<int> ChangedLines)
+{
+    /// <summary>Of a file in <c>resources/</c>, the language when the program has only one, so that its lines do not name it; else null.</summary>
+    public string? Language { get; init; }
+
+    /// <summary>Of a file in <c>resources/</c>, whether the program uses the MFC library of Microsoft; null when it does not.</summary>
+    public bool? UsesMfc { get; init; }
+}
 
 /// <summary>
-/// Copies the decompiled source and the settings of one program to <c>spec/evidence/</c>, with credentials hidden. Agents
+/// Copies the decompiled source or pseudocode and the settings of one program to <c>spec/evidence/</c>, with credentials hidden. Agents
 /// read nothing else, and every quote is checked against these copies, so each line keeps its number.
 /// </summary>
 public static partial class EvidenceCopies
@@ -34,6 +44,15 @@ public static partial class EvidenceCopies
     internal const string LibrariesCopies = "libraries/";
     internal const string SettingsCopies = "settings/";
     internal const string SourceCopies = "source/";
+
+    /// <summary>Has a folder for each native program or library with menus, dialogs, shortcut keys or texts in its resources.</summary>
+    internal const string ResourcesCopies = "resources/";
+
+    /// <summary>Has a folder for each native program or library, with a file for each function and <see cref="FunctionsFile"/>.</summary>
+    internal const string PseudocodeFolder = "pseudocode/";
+
+    /// <summary>In each of these folders: the functions that were not copied. No facts are read from it.</summary>
+    internal const string FunctionsFile = "functions.txt";
     private const string SettingsFolder = "native/settings/";
     private const string Mark = "[REDACTED]";
     private const string Kept = "The earlier copies in spec/evidence were kept.";
@@ -42,6 +61,12 @@ public static partial class EvidenceCopies
     private const string About = "Copies in which credentials are hidden. Lines end with LF and keep the numbers of the original. "
         + "originalSha256 is the hash of the bytes of the original file, and copySha256 that of the bytes of the copy. binarySha256 is the hash of the analyzed program file. "
         + "program.txt and libraries/*.txt were written from the results of the analysis, so their originalSha256 is that of the program file or library. changedLines are the lines, counted from 1, that differ from the original.";
+
+    private const string AboutPseudocode = " pseudocode/<program>/<name>.c has a head that was written from the results of the analysis, an empty line, and then the pseudocode of one function. "
+        + "Its originalSha256 is that of the same text before credentials were hidden. functions.txt names the functions that were not copied, and its originalSha256 is that of the program file or library.";
+
+    private const string AboutResources = " resources/<program>/menus.txt, dialogs.txt, shortcuts.txt and texts.txt hold what stands in the resources of a program or library, one item in each line: what it belongs to, a colon, and what it says. "
+        + "Texts are as they are in the file: & stands before the letter that opens a command with the keyboard, and \\t before the name of its shortcut key. A number is written in decimal and in hex. language is that of the texts when there is only one; with several, each line names its own. originalSha256 is that of the same lines before credentials were hidden.";
 
     private static readonly UTF8Encoding StrictUtf8 = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
 
@@ -148,6 +173,18 @@ public static partial class EvidenceCopies
         }
     }
 
+    /// <summary>The lines between the commands of the menus, for the design document.</summary>
+    /// <param name="specFolder">The folder <c>spec</c>.</param>
+    /// <param name="indexSha256">The hash of the index in the specification.</param>
+    /// <param name="ct">Stops reading.</param>
+    public static async Task<IReadOnlyList<MenuSeparator>> MenuSeparatorsAsync(string specFolder, string? indexSha256, CancellationToken ct = default)
+    {
+        var (_, texts) = await ReadCurrentAsync(specFolder, indexSha256, f => ResourceFacts.IsOne(f.File) && f.File.EndsWith("/" + ResourceCopies.Menus, StringComparison.Ordinal), ct).ConfigureAwait(false);
+        return [.. texts.OrderBy(t => t.Key, StringComparer.Ordinal).SelectMany(t => t.Value.Split('\n').Index()
+            .Select(l => (Line: l.Index + 1, Item: ResourceLine.Parse(l.Item))).Where(l => l.Item?.Value.EndsWith(ResourceCopies.Separator, StringComparison.Ordinal) == true)
+            .Select(l => new MenuSeparator(t.Key, l.Line, l.Item!.Value)))];
+    }
+
     private static async Task<byte[]> ReadBytesAsync(string path, CancellationToken ct)
     {
         try
@@ -183,10 +220,10 @@ public static partial class EvidenceCopies
             var run = new Run(Path.TrimEndingDirectorySeparator(Path.GetFullPath(projectDirectory)), made, knowledge, redactor);
             var files = await run.CopyAsync(ct).ConfigureAwait(false);
             var entryType = await run.EntryTypeAsync(ct).ConfigureAwait(false);
-            var index = JsonSerializer.SerializeToUtf8Bytes(new Index(About, files), NativeBinaryAnalyzer.JsonOptions);
+            var index = JsonSerializer.SerializeToUtf8Bytes(new Index(About + (files.Any(f => f.File.StartsWith(PseudocodeFolder, StringComparison.Ordinal)) ? AboutPseudocode : "") + (files.Any(f => ResourceFacts.IsOne(f.File)) ? AboutResources : ""), files), NativeBinaryAnalyzer.JsonOptions);
             await AtomicFile.WriteAllBytesAsync(Path.Combine(made, IndexFile), index, ct).ConfigureAwait(false);
             isMade = true;
-            return new EvidenceDraft(folder, made, replaced, files, HashOf(index), entryType);
+            return new EvidenceDraft(folder, made, replaced, files, HashOf(index), entryType) { Notes = run.Notes };
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
@@ -209,6 +246,9 @@ public static partial class EvidenceCopies
     internal sealed class EvidenceDraft(string folder, string made, string replaced, IReadOnlyList<EvidenceFile> files, string indexSha256, string? entryType) : IDisposable
     {
         public IReadOnlyList<EvidenceFile> Files => files;
+
+        /// <summary>What the specification has to say about code that was not copied.</summary>
+        public IReadOnlyList<string> Notes { get; init; } = [];
 
         /// <summary>To be saved as <see cref="AppSpec.EvidenceSha256"/>.</summary>
         public string IndexSha256 => indexSha256;
@@ -325,14 +365,46 @@ public static partial class EvidenceCopies
         return files;
     }
 
+    /// <summary>The results for the program; null when there are none.</summary>
+    internal static NativeBinaryInfo? ProgramOf(NativeKnowledge knowledge)
+    {
+        var app = knowledge.Inventory;
+        var copy = app?.Files.FirstOrDefault(f => app.Program is null ? f.IsMain : f.Path.Equals(app.Program, AppInventoryScanner.PathComparison))?.AnalyzedAs;
+        return knowledge.Binaries.FirstOrDefault(b => b.Path.Equals(copy, StringComparison.OrdinalIgnoreCase))
+            ?? (app?.Program is null ? knowledge.Binaries.FirstOrDefault(b => !knowledge.IsOutsideApp(b)) : null);
+    }
+
+    /// <summary>
+    /// What the search for the files of a native program left open: libraries that are missing, and files that look like its
+    /// settings. Nothing else tells the agent that writes, and the owner, about them.
+    /// </summary>
+    internal static IEnumerable<ResidualUnknown> OpenAbout(NativeKnowledge knowledge) => ProgramOf(knowledge) is not { Kind: AppFileKind.Native } ? []
+        : knowledge.OpenUnknowns.Where(u => u.Source == NativeKnowledge.InventorySource);
+
+    /// <summary>Whether it is about a file with the name of the program that can hold its settings.</summary>
+    internal static bool IsSettingsLike(ResidualUnknown unknown) => unknown.Id.StartsWith(NativeKnowledge.SettingsLikeId, StringComparison.Ordinal);
+
+    internal static bool IsMissing(ResidualUnknown unknown) => unknown.Id.StartsWith(NativeKnowledge.MissingReferencesId, StringComparison.Ordinal);
+
     private sealed class Run(string project, string target, NativeKnowledge knowledge, TrafficRedactor redactor)
     {
         private readonly List<EvidenceFile> _files = [];
         private readonly HashSet<string> _used = new(StringComparer.OrdinalIgnoreCase);
+        private readonly List<string> _notes = [];
+        private readonly Dictionary<string, PeImage?> _images = new(StringComparer.Ordinal);
+
+        /// <summary>The texts that some function uses as a password, each as <see cref="PasswordTexts.Key"/>.</summary>
+        private readonly HashSet<string> _passwords = new(StringComparer.Ordinal);
+
+        /// <summary>A .NET program with a native library is described by its C# source, so the pseudocode of the library is not copied.</summary>
+        private bool _isNative;
+
+        public IReadOnlyList<string> Notes => _notes;
 
         public async Task<IReadOnlyList<EvidenceFile>> CopyAsync(CancellationToken ct)
         {
             var program = FindProgram();
+            _isNative = program.Kind == AppFileKind.Native;
             await AddFactsAsync(ProgramFile, program, program.Assemblies.Count > 0 ? program.Assemblies[0] : null, AssemblyOf(program), isFile: true, ct).ConfigureAwait(false);
             await AddLibrariesAsync(program, ct).ConfigureAwait(false);
             await AddSettingsAsync(program, ct).ConfigureAwait(false);
@@ -342,17 +414,16 @@ public static partial class EvidenceCopies
                 if (done.Add(binary.SourceFolder!)) // The same file under two names.
                     await AddSourceAsync(binary, ct).ConfigureAwait(false);
             }
+            if (_isNative)
+            {
+                await AddPseudocodeAsync(ct).ConfigureAwait(false);
+                await AddResourcesAsync(ct).ConfigureAwait(false);
+            }
             return _files;
         }
 
-        private NativeBinaryInfo FindProgram()
-        {
-            var app = knowledge.Inventory;
-            var copy = app?.Files.FirstOrDefault(f => app.Program is null ? f.IsMain : f.Path.Equals(app.Program, AppInventoryScanner.PathComparison))?.AnalyzedAs;
-            return knowledge.Binaries.FirstOrDefault(b => b.Path.Equals(copy, StringComparison.OrdinalIgnoreCase))
-                ?? (app?.Program is null ? knowledge.Binaries.FirstOrDefault(b => !knowledge.IsOutsideApp(b)) : null)
-                ?? throw new InvalidDataException($"The project has no results for {TerminalText.Escape(app?.Program) switch { "" => "a program", var name => name }}. {AnalyzeAgain} {Kept}");
-        }
+        private NativeBinaryInfo FindProgram() => ProgramOf(knowledge)
+            ?? throw new InvalidDataException($"The project has no results for {TerminalText.Escape(knowledge.Inventory?.Program) switch { "" => "a program", var name => name }}. {AnalyzeAgain} {Kept}");
 
         // ── Source ───────────────────────────────────────────────────────────
 
@@ -393,6 +464,166 @@ public static partial class EvidenceCopies
                 else if (entry is FileInfo file && file.Extension.Equals(".cs", StringComparison.OrdinalIgnoreCase))
                     files.Add(file);
             }
+        }
+
+        // ── Pseudocode ───────────────────────────────────────────────────────
+
+        private async Task AddPseudocodeAsync(CancellationToken ct)
+        {
+            var binaries = knowledge.Binaries.Where(b => b.Kind == AppFileKind.Native && b.Functions.Count > 0 && !knowledge.IsOutsideApp(b)).ToList();
+            foreach (var binary in binaries)
+            {
+                var (libraryFunctions, withoutFunction) = await AddFunctionsAsync(binary, ct).ConfigureAwait(false);
+                var start = binaries.Count > 1 ? Name(AssemblyOf(binary)) + ": " : "";
+                _notes.AddRange(PseudocodeCopies.NotesOn(binary, libraryFunctions, withoutFunction).Select(n => start + n));
+            }
+        }
+
+        /// <returns>How many functions were left out as library code, and the addresses without a function, with their places in the copies.</returns>
+        private async Task<(int Library, IReadOnlyList<string> WithoutFunction)> AddFunctionsAsync(NativeBinaryInfo binary, CancellationToken ct)
+        {
+            var folder = Unused(PseudocodeFolder + PseudocodeCopies.FileNameOf(SafeName(AssemblyOf(binary))));
+            var assembly = Name(AssemblyOf(binary));
+            var image = await ImageOfAsync(binary, ct).ConfigureAwait(false);
+            var names = PseudocodeCopies.OwnNames(binary.Functions);
+            var heads = new PseudocodeCopies.Program(binary);
+
+            var entries = PseudocodeCopies.EntriesOf(binary.Functions);
+
+            // The same names stand in many functions. A name of a hostile program can hold a connection text.
+            var shown = new Dictionary<string, string>(StringComparer.Ordinal);
+            string HideName(string name) => shown.TryGetValue(name, out var hidden) ? hidden : shown[name] = Hide(folder, () => redactor.RedactFound("string", redactor.RedactFound("name", name)));
+
+            // The start function comes late, so that no other copy gets another name from it, and so do the functions that an earlier Prybar did not know.
+            var copied = binary.Functions.Where(f => PseudocodeCopies.IsCopied(f, names)).Concat(binary.Functions.Where(f => PseudocodeCopies.IsStart(f, names))).OrderBy(f => f.HandedOverBy is not null).Select(f => (Function: f, Texts: PseudocodeCopies.TextsIn(f.Pseudocode!, image, entries), Printed: ZwordSweepParser.TextsWithAddress(f.Pseudocode!).ToList())).ToList();
+            var shownTexts = new Dictionary<string, string>(StringComparer.Ordinal);
+            string HideForms(string text) => shownTexts.TryGetValue(text, out var hidden) ? hidden : shownTexts[text] = Hide(folder, () => redactor.RedactFound("string", text));
+
+            // One function can show that a text is a secret, and another one use it, or a part of it.
+            var withVariables = copied.ConvertAll(c => (Code: c.Function.Pseudocode!, Texts: (IReadOnlyList<PseudocodeCopies.TextAt>)[.. c.Texts, .. PseudocodeCopies.TextsOfVariables(c.Function.Pseudocode!, image)], c.Printed));
+            var found = withVariables.ConvertAll(c => PasswordTexts.In(c.Code, c.Texts, c.Printed));
+            var named = withVariables.ConvertAll(c => PseudocodeCopies.SecretsIn(c.Code, c.Texts, c.Printed));
+            _passwords.UnionWith(found.SelectMany(f => f.Texts).Concat(named.SelectMany(n => n.Passwords)));
+            var passwords = _passwords;
+            var words = new PasswordWords(passwords);
+            var secrets = new PseudocodeCopies.Places(named.SelectMany(n => n.Places).Concat(found.SelectMany(f => f.Places))
+                .Concat(copied.SelectMany(c => c.Texts.Select(t => (t.Text, t.Address, t.End)).Concat(c.Printed.Select(t => (t.Text, t.Address, t.End)))).Where(t => passwords.Contains(PasswordTexts.Key(t.Text))).Select(t => (t.Address, t.End))));
+            // The end of a connection text does not show what it is.
+            var parts = new PseudocodeCopies.Places(copied.SelectMany(c => c.Texts.Where(t => t.IsInFile).Select(t => (t.Text, t.Address, t.End)).Concat(c.Printed.Select(t => (t.Text, t.Address, t.End))))
+                .Where(t => HideForms(t.Text) != t.Text).Select(t => (t.Address + 1, t.End)));
+            bool IsSecret(ulong address, ulong end) => secrets.Overlap(address, end) || parts.Overlap(address, address);
+            PseudocodeCopies.TextAt HideText(PseudocodeCopies.TextAt found)
+            {
+                if (IsSecret(found.Address, found.End))
+                    return found.Hidden(Mark, Mark);
+                var hidden = words.Hide(HideForms(found.Text), Mark);
+                return hidden == found.Text ? found : found.Hidden(hidden, Mark);
+            }
+
+            // Texts of 1 to 3 characters hide nothing at another place: they are ordinary words. One that can be a secret is left out.
+            var shortTexts = copied.ConvertAll(c => PseudocodeCopies.ShortTextsIn(LineFeeds(c.Function.Pseudocode!).Split('\n'), image));
+            var shortSecrets = new PseudocodeCopies.Places(copied.Zip(shortTexts, (c, t) => (Code: c.Function.Pseudocode!, Texts: t.SelectMany(l => l.Texts).DistinctBy(x => x.Name).ToList())).Where(c => c.Texts.Count > 0)
+                .SelectMany(c => PseudocodeCopies.SecretsIn(c.Code, c.Texts, []).Places.Concat(PasswordTexts.In(c.Code, c.Texts, []) is var its ? its.Places.Concat(c.Texts.Where(t => its.NamesHere.Contains(t.Name)).Select(t => (t.Address, t.End))) : [])));
+            bool CanBeShown(PseudocodeCopies.TextAt text) => !shortSecrets.Overlap(text.Address, text.End) && !IsSecret(text.Address, text.End) && !passwords.Contains(PasswordTexts.Key(text.Text)) && HideForms(text.Text) == text.Text;
+
+            var numbers = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            var places = new Dictionary<ulong, List<(string File, int FirstLine, IReadOnlyDictionary<ulong, (string Name, int Line)> Addresses)>>();
+            var handOver = (binary.AddressesWithoutFunction ?? []).SelectMany(a => a.HandedOverBy).Select(AddressOf).OfType<ulong>().ToHashSet();
+            foreach (var (((function, texts, _), here), ofLines) in copied.Zip(found, (c, f) => (c, f.NamesHere)).Zip(shortTexts))
+            {
+                PseudocodeCopies.TextAt HideHere(PseudocodeCopies.TextAt text) => here.Contains(text.Name) ? text.Hidden(Mark, Mark) : HideText(text);
+                ct.ThrowIfCancellationRequested();
+                var file = FileOf(PseudocodeCopies.FileNameOf(HideName(PseudocodeCopies.NameOf(function))));
+                var head = heads.HeadOf(function, texts, n => n, t => t);
+                var hiddenHead = heads.HeadOf(function, texts, HideName, HideHere);
+                var code = LineFeeds(function.Pseudocode!);
+                var original = code.Split('\n');
+                var renamed = PseudocodeCopies.Rename(ZwordSweepParser.HideTexts(code, t => IsSecret(t.Address, t.End), Mark), texts.Select(t => (t.Name, Hidden: HideHere(t).Name)).Where(t => t.Name != t.Hidden).ToDictionary(t => t.Name, t => t.Hidden, StringComparer.Ordinal));
+                renamed = PasswordTexts.Hide(renamed, passwords, words, Mark);
+                var copy = HideLines(file, "code", renamed, original);
+                // The text is an addition of Prybar like the head, so the line does not count as changed.
+                foreach (var (line, short_) in ofLines.Where(l => original[l.Line] == copy[l.Line]))
+                    original[line] = copy[line] = PseudocodeCopies.WithTexts(copy[line], [.. short_.Where(t => short_.Where(o => o.Name == t.Name).All(CanBeShown))]);
+                string[] all = [.. head, "", .. original];
+                await StoreAsync(file, assembly, HashOf(Encoding.UTF8.GetBytes(string.Join('\n', all))), binary, all, [.. hiddenHead, "", .. copy], ct).ConfigureAwait(false);
+                if (AddressOf(function.EntryAddress) is { } entry && handOver.Contains(entry))
+                    (places.TryGetValue(entry, out var known) ? known : places[entry] = []).Add((file, hiddenHead.Count + 1, PseudocodeCopies.AddressesIn(copy)));
+            }
+
+            var left = binary.Functions.Select(f => (Function: f, Reason: PseudocodeCopies.WhyNotCopied(f, names))).Where(f => f.Reason is not null).ToList();
+            await StoreAsync($"{folder}/{FunctionsFile}", assembly, binary.Sha256, binary, [.. left.Select(f => LineOf(f, n => n)), ""], [.. left.Select(f => LineOf(f, HideName)), ""], ct).ConfigureAwait(false);
+            return (left.Count(f => f.Reason == "library"), [.. (binary.AddressesWithoutFunction ?? []).Where(a => AddressOf(a.Address) is not null).Select(PlaceOf)]);
+
+            static ulong? AddressOf(string text) => ZwordSweepParser.TryParseAddress(text, out var address) ? address : null;
+
+            string PlaceOf(AddressWithoutFunction missing)
+            {
+                var address = AddressOf(missing.Address)!.Value;
+                var copies = missing.HandedOverBy.Select(AddressOf).OfType<ulong>().SelectMany(e => places.GetValueOrDefault(e) ?? []).ToList();
+                foreach (var (file, firstLine, addresses) in copies)
+                {
+                    if (addresses.TryGetValue(address, out var found))
+                        return string.Create(CultureInfo.InvariantCulture, $"{found.Name} ({file}:{firstLine + found.Line})");
+                }
+                // The engine can leave out code that it takes for unreachable.
+                return string.Create(CultureInfo.InvariantCulture, $"0x{address:x8} (handed over {(copies.Count == 0 ? "by a function that was not copied" : $"in {copies[0].File}, whose pseudocode does not show it")})");
+            }
+
+            static string LineOf((NativeFunction Function, string? Reason) left, Func<string, string> hide) => string.Join('\t',
+                PseudocodeCopies.ValueOf(hide(PseudocodeCopies.NameOf(left.Function))), PseudocodeCopies.OriginOf(left.Function), left.Function.SourceFile is { } source ? PseudocodeCopies.ValueOf(hide(source)) : "-", left.Reason);
+
+            // A hostile program can give one name to all functions, so the search for a number goes on where it ended.
+            string FileOf(string name)
+            {
+                while (true)
+                {
+                    var number = numbers[name] = numbers.GetValueOrDefault(name) + 1;
+                    var path = $"{folder}/{name}{(number == 1 ? "" : $"-{number}")}.c";
+                    if (_used.Add(path))
+                        return path;
+                }
+            }
+        }
+
+        // ── Resources ────────────────────────────────────────────────────────
+
+        /// <summary>Menus, dialogs, shortcut keys and texts. Call it after <see cref="AddPseudocodeAsync"/>, which finds the passwords.</summary>
+        private async Task AddResourcesAsync(CancellationToken ct)
+        {
+            var binaries = knowledge.Binaries.Where(b => b.Kind == AppFileKind.Native && !knowledge.IsOutsideApp(b)).ToList();
+            var words = new PasswordWords(_passwords);
+            foreach (var binary in binaries)
+            {
+                var start = binaries.Count > 1 ? Name(AssemblyOf(binary)) + ": " : "";
+                if (await ImageOfAsync(binary, ct).ConfigureAwait(false) is not { } image)
+                {
+                    _notes.Add(start + ResourceCopies.NotRead);
+                    continue;
+                }
+                var name = ResourcesCopies + PseudocodeCopies.FileNameOf(SafeName(AssemblyOf(binary)));
+                var shown = new Dictionary<string, string>(StringComparer.Ordinal);
+                string HideText(string text) => shown.TryGetValue(text, out var hidden) ? hidden : shown[text] = _passwords.Contains(PasswordTexts.Key(text)) ? Mark : words.Hide(Hide(name, () => redactor.RedactFound("string", text)), Mark);
+                string HideName(string text) => Hide(name, () => redactor.RedactFound("name", text));
+                var files = ResourceCopies.FilesOf(image, HideText, HideName, Mark);
+                var folder = files.Count > 0 ? Unused(name) : name;
+                bool? usesMfc = files.Count > 0 && image.HasMfc ? true : null;
+                foreach (var file in files)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    string[] original = [.. file.Original, ""];
+                    await StoreAsync($"{folder}/{file.File}", Name(AssemblyOf(binary)), HashOf(Encoding.UTF8.GetBytes(string.Join('\n', original))), binary, original, [.. file.Copy, ""], ct).ConfigureAwait(false);
+                    _files[^1] = _files[^1] with { Language = file.Language, UsesMfc = usesMfc };
+                }
+                _notes.AddRange(ResourceCopies.NotesOn(image.Resources, files, HideName).Select(n => start + n));
+            }
+        }
+
+        /// <summary>The analyzed file as Windows loads it; null when its copy is not in the project, or was changed.</summary>
+        private async Task<PeImage?> ImageOfAsync(NativeBinaryInfo binary, CancellationToken ct)
+        {
+            if (!_images.TryGetValue(binary.Path, out var image))
+                _images[binary.Path] = image = await ReadAnalyzedAsync(binary, ct).ConfigureAwait(false) is var (_, content) ? PeImage.Read(content) : null;
+            return image;
         }
 
         // ── Settings ─────────────────────────────────────────────────────────
@@ -463,11 +694,34 @@ public static partial class EvidenceCopies
             foreach (var url in isFile ? binary.Urls : [])
                 Add("address", "url", url.Url);
             Add("assembly version", "name", assembly?.Version);
+            var image = _isNative && isFile && binary.Kind == AppFileKind.Native ? await ImageOfAsync(binary, ct).ConfigureAwait(false) : null;
             if (isFile)
-                Add("file version", "name", await FileVersionAsync(binary, ct).ConfigureAwait(false));
+                Add("file version", "name", image is null ? await FileVersionAsync(binary, ct).ConfigureAwait(false) : image.Build.FileVersion);
+            if (image is not null)
+                Add(MetadataFacts.AddressRange, "name", $"0x{image.First:X} to 0x{image.Last:X}");
+            if (_isNative && isFile && binary is { Kind: AppFileKind.Native, Functions.Count: > 0 })
+            {
+                var own = PseudocodeCopies.OwnNames(binary.Functions);
+                var copied = binary.Functions.Count(f => PseudocodeCopies.IsCopied(f, own) || PseudocodeCopies.IsStart(f, own));
+                Add(MetadataFacts.Pseudocode, "name", $"{PseudocodeCopies.Program.EngineOf(binary)}, {copied} functions copied, {binary.Functions.Count - copied} not{(image is null ? "" : PseudocodeCopies.WithShortTexts)}");
+            }
             // Last, so that the other lines keep their numbers.
-            if (file == ProgramFile && await ReadAnalyzedAsync(binary, ct).ConfigureAwait(false) is var (_, content))
+            if (file == ProgramFile && image is not null)
+                AddBuild(image.Build);
+            else if (file == ProgramFile && await ReadAnalyzedAsync(binary, ct).ConfigureAwait(false) is var (_, content))
                 AddBuild(ProgramBuild.Read(content));
+            if (_isNative && isFile && binary.Kind == AppFileKind.Native)
+            {
+                var isWhole = true;
+                var libraries = await ReadAnalyzedAsync(binary, ct).ConfigureAwait(false) is var (_, analyzed) ? NativeProgramFiles.ImportsOf(analyzed, out isWhole) : [];
+                foreach (var library in libraries.Where(IsNoPartOfWindows))
+                    Add(MetadataFacts.Library, "name", library);
+                if (libraries.Count == 0 || !isWhole)
+                    Add(MetadataFacts.NotRead, "name", MetadataFacts.Libraries);
+                // Last, so that the other lines keep their numbers from an earlier Prybar.
+                if (file == ProgramFile && image?.Build.IsConsole is { } isConsole)
+                    Add(MetadataFacts.Subsystem, "name", isConsole ? MetadataFacts.Console : MetadataFacts.Windows);
+            }
 
             void AddBuild(ProgramBuild build)
             {
@@ -484,6 +738,10 @@ public static partial class EvidenceCopies
 
             await StoreAsync(file, Name(name), binary.Sha256, binary, [.. lines.Select(l => l.Original), ""], [.. lines.Select(l => l.Copy), ""], ct).ConfigureAwait(false);
         }
+
+        /// <summary>A library of the program can have the name of one of Windows.</summary>
+        private bool IsNoPartOfWindows(string library) => NativeProgramFiles.SourceOf(library) != LibrarySource.Windows
+            || knowledge.Inventory?.Files.Any(f => f.AnalyzedAs is not null && f.Path.Equals(library, StringComparison.OrdinalIgnoreCase)) == true;
 
         /// <summary>From the version resource of the copy in the project; null when that is not the analyzed file.</summary>
         private async Task<string?> FileVersionAsync(NativeBinaryInfo program, CancellationToken ct) =>
@@ -510,10 +768,12 @@ public static partial class EvidenceCopies
         {
             var text = TextOf(content);
             var original = text.Split('\n');
-            // In a text that was not decoded, no credential would be recognized.
-            var copy = text.Contains('\0', StringComparison.Ordinal) ? [.. original.Select(_ => Mark)] : KeepNumbers(original, LineFeeds(Hide(file, () => redactor.RedactFound(kind, text))).Split('\n'));
-            return StoreAsync(file, assembly, HashOf(content), binary, original, copy, ct);
+            return StoreAsync(file, assembly, HashOf(content), binary, original, HideLines(file, kind, text, original), ct);
         }
+
+        private string[] HideLines(string file, string kind, string text, string[] original) =>
+            // In a text that was not decoded, no credential would be recognized.
+            text.Contains('\0', StringComparison.Ordinal) ? [.. original.Select(_ => Mark)] : KeepNumbers(original, LineFeeds(Hide(file, () => redactor.RedactFound(kind, text))).Split('\n'));
 
         private async Task StoreAsync(string file, string assembly, string originalSha256, NativeBinaryInfo binary, string[] original, string[] copy, CancellationToken ct)
         {

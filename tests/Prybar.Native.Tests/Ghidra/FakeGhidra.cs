@@ -8,7 +8,7 @@ internal sealed class FakeGhidra : IDisposable
 {
     private const string Error = "ERROR Abort due to Headless analyzer error: the project folder is not permitted (HeadlessAnalyzer)";
 
-    private const string Export = """{"scriptVersion":"3","program":{"pdbLoaded":LOADED},"functionCount":1,"functions":[FUNCTION]}""";
+    private const string Export = """{"scriptVersion":"8","program":{"pdbLoaded":LOADED},"functionCount":1,"functions":[FUNCTION]}""";
 
     /// <param name="succeeds">Whether it writes an export.</param>
     /// <param name="loadsDebugFile">What the export says about the debug file.</param>
@@ -78,14 +78,44 @@ internal sealed class FakeGhidra : IDisposable
 
     public string Launcher { get; }
 
-    public string[] Arguments() => File.ReadAllLines(Path.Combine(Root, "args.txt"));
+    public string[] Arguments() => LinesOf("args.txt");
 
     public bool WasStarted => File.Exists(Path.Combine(Root, "args.txt"));
 
-    public int Runs => File.Exists(Path.Combine(Root, "runs.txt")) ? File.ReadAllLines(Path.Combine(Root, "runs.txt")).Length : 0;
+    public int Runs => File.Exists(Path.Combine(Root, "runs.txt")) ? LinesOf("runs.txt").Length : 0;
+
+    /// <summary>Waits until the script says that it runs, or until <paramref name="ct"/> is cancelled, which is no error here.</summary>
+    public async Task FirstRunAsync(CancellationToken ct)
+    {
+        while (!ct.IsCancellationRequested && !HasRun())
+            await Task.Delay(20, CancellationToken.None);
+
+        bool HasRun()
+        {
+            try
+            {
+                return Runs > 0;
+            }
+            catch (IOException)
+            {
+                return false; // Another program has the file for itself at this moment, so it is not known yet.
+            }
+        }
+    }
+
+    /// <summary>The script can be writing the file. File.ReadAllLines fails then, and while it reads, the script could not write.</summary>
+    private string[] LinesOf(string file)
+    {
+        using var stream = new FileStream(Path.Combine(Root, file), FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        using var reader = new StreamReader(stream);
+        var lines = new List<string>();
+        while (reader.ReadLine() is { } line)
+            lines.Add(line);
+        return [.. lines];
+    }
 
     /// <summary>What lay in the folder of the program while the launcher ran.</summary>
-    public string[] FilesBesideProgram() => File.ReadAllLines(Path.Combine(Root, "files.txt"));
+    public string[] FilesBesideProgram() => LinesOf("files.txt");
 
     public string AddProgram(string name)
     {

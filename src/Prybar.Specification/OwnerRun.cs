@@ -33,6 +33,9 @@ public sealed record OwnerQuestions(IReadOnlyList<OwnerQuestion> Questions, IRea
     /// <summary>The questions, and the entries that the owner spoke about, whose text nobody compared with the changed code yet.</summary>
     public IReadOnlyList<string> NotCompared { get; init; } = [];
 
+    /// <summary>What changed behind those of <see cref="NotCompared"/>.</summary>
+    public ChangedBehind Behind { get; init; }
+
     /// <inheritdoc cref="SpecStore.DeleteUnfinishedAnswersAsync"/>
     public IReadOnlyList<string> Unfinished { get; init; } = [];
 }
@@ -47,8 +50,11 @@ public sealed record OwnerResult<T>(SpecEntry Entry, T Now, IReadOnlyList<T> Ear
     /// <summary>The correction that counts for the entry, when the owner decided about one that they corrected.</summary>
     public string? OwnerText { get; init; }
 
-    /// <summary>The code behind the entry changed, and nobody compared its text with it yet, so the text can be false.</summary>
+    /// <summary>Something behind the entry changed, and nobody compared its text with it yet, so the text can be false.</summary>
     public bool IsNotCompared { get; init; }
+
+    /// <summary>What it is that changed.</summary>
+    public ChangedBehind Behind { get; init; }
 
     /// <inheritdoc cref="SpecStore.DeleteUnfinishedAnswersAsync"/>
     public IReadOnlyList<string> Unfinished { get; init; } = [];
@@ -146,6 +152,10 @@ public static partial class OwnerRun
         }
         if (reasons[GoneReason.ReadDifferently].Any())
             sentences.Add($"The program is the same, but Prybar reads it differently now, and does not find something that your {said} was based on ({string.Join(", ", reasons[GoneReason.ReadDifferently].Select(show))}).");
+        if (reasons[GoneReason.NoPseudocode].Any())
+            sentences.Add($"Nobody knows whether something that your {said} was based on is still in the program, because the analysis gave no code of it this time ({string.Join(", ", reasons[GoneReason.NoPseudocode].Select(show))}).");
+        if (reasons[GoneReason.OtherAnalysis].Any())
+            sentences.Add($"Nobody knows whether something that your {said} was based on is still in the program, because the program was analyzed in another way this time ({string.Join(", ", reasons[GoneReason.OtherAnalysis].Select(show))}).");
         if (reasons[GoneReason.LeftOut].Any())
             sentences.Add($"The agent took back something that your {said} was based on ({string.Join(", ", reasons[GoneReason.LeftOut].Select(show))}).");
         return string.Join(" ", sentences);
@@ -156,7 +166,7 @@ public static partial class OwnerRun
         ? $"{First(doubt)}`prybar spec correct {doubt.Entry.Id}` with the same text confirms it, and with another text replaces it."
         : $"{First(doubt)}`prybar spec decide {doubt.Entry.Id}` with the same decision confirms it, and with another one replaces it.";
 
-    private static string First(OwnerDoubt doubt) => doubt.IsNotCompared ? "Compare the text with the code first. After that, " : "";
+    private static string First(OwnerDoubt doubt) => doubt.IsNotCompared ? $"Compare the text with the {EntryReviews.ToCompare(doubt.Behind)} first. After that, " : "";
 
     /// <summary>Reads the questions of a project. It changes nothing.</summary>
     /// <exception cref="InvalidDataException">There is no specification, or a file is damaged.</exception>
@@ -164,11 +174,13 @@ public static partial class OwnerRun
     {
         var store = new SpecStore(projectDirectory);
         var (spec, answers) = await LoadAsync(store, ct).ConfigureAwait(false);
+        var notCompared = EntryReviews.NotCompared(spec, answers);
         return new OwnerQuestions(QuestionsOf(spec, answers), WithoutQuestion(spec, answers))
         {
             Doubts = [.. EntryReviews.Doubts(spec, answers).Select(d => (d, d.Describe(spec, id => id, text => text)))],
             EarlierQuestions = spec.EarlierQuestions,
-            NotCompared = EntryReviews.NotCompared(spec, answers),
+            NotCompared = notCompared,
+            Behind = EntryReviews.BehindOf(EntryReviews.Open(spec).Where(r => notCompared.Contains(r.Id, StringComparer.Ordinal))),
             Unfinished = await store.FindUnfinishedAnswersAsync(ct).ConfigureAwait(false),
         };
     }
@@ -283,7 +295,8 @@ public static partial class OwnerRun
         var isChanged = !ReferenceEquals(before, after);
         if (isChanged)
             await store.SaveAnswersAsync(after, ct).ConfigureAwait(false);
-        return new OwnerResult<T>(entry, now, earlier, isChanged, QuestionsOf(spec, after).Count(q => q.IsOpen)) { IsNotCompared = EntryReviews.Open(spec).Any(r => r.Id == entry.Id), Unfinished = unfinished };
+        var open = EntryReviews.Open(spec).Where(r => r.Id == entry.Id).ToList();
+        return new OwnerResult<T>(entry, now, earlier, isChanged, QuestionsOf(spec, after).Count(q => q.IsOpen)) { IsNotCompared = open.Count > 0, Behind = EntryReviews.BehindOf(open), Unfinished = unfinished };
     }
 
     private static async Task<(AppSpec Spec, OwnerAnswers Answers)> LoadAsync(SpecStore store, CancellationToken ct)

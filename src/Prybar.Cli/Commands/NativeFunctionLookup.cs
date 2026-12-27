@@ -179,7 +179,7 @@ internal sealed class NativeFunctionLookup(string projectDirectory, IZwordRunner
     {
         var file = Path.GetFileName(binary.Path);
         var stored = binary.Functions.Count;
-        var madeUp = binary.Functions.Count(f => f.IsGeneratedName);
+        var madeUp = binary.Functions.Count(EngineNames.IsMadeUp);
         var hint = madeUp == 0 || name.StartsWith("0x", StringComparison.OrdinalIgnoreCase) ? string.Empty
             : $" {madeUp} of {stored} stored functions {(madeUp == 1 ? "has a name" : "have names")} made up by the engine, so it can still be there. Look for a text that it uses with `prybar native search`.";
         if (zwordAnswered)
@@ -288,7 +288,7 @@ internal sealed class NativeFunctionLookup(string projectDirectory, IZwordRunner
             details.Add("thunk");
         if (stored?.IsExternal == true)
             details.Add("external");
-        if (stored?.IsGeneratedName == true)
+        if (stored is not null && EngineNames.IsMadeUp(stored))
             details.Add("name made up by the engine");
         Line($"## {hide("name", name)} @ {stored?.EntryAddress ?? answer!.Address}  ({string.Join(", ", details)})");
         if (stored?.FullName is { } fullName)
@@ -311,7 +311,8 @@ internal sealed class NativeFunctionLookup(string projectDirectory, IZwordRunner
             Line(DescribeStubs(stubs));
         if (unsureStubs.Count > 0)
             Line("Stubs that can also belong to another function of this name, so their callers are not listed here: " + Addresses(unsureStubs));
-        var throughStubs = stubs.SelectMany(s => s.Callers).Distinct(StringComparer.Ordinal).ToList();
+        // Newer results name them among the callers too.
+        var throughStubs = stubs.SelectMany(s => s.Callers).Except(callsStored ? stored!.Callers : [], StringComparer.Ordinal).ToList();
         // Ghidra says nothing about calls it could not resolve; for zword the pseudocode shows whether there are any.
         var unresolved = callsStored || answer?.Pseudocode is null ? "; indirect calls are not followed"
             : ZwordSweepParser.HasIndirectCalls(answer.Pseudocode) ? "; the pseudocode has indirect calls, whose targets are not known" : string.Empty;
@@ -319,6 +320,8 @@ internal sealed class NativeFunctionLookup(string projectDirectory, IZwordRunner
         AppendCalls("Callers", callsStored ? stored!.Callers : answer?.Callers, "; calls through pointers and tables are not covered");
         if (throughStubs.Count > 0)
             AppendCalls("Callers of these stubs", throughStubs, string.Empty);
+        if (stored?.HandedOverBy is { Count: > 0 } handedOverBy)
+            AppendCalls("Handed over by", handedOverBy, string.Empty);
         AppendCalls("Callees", callsStored ? stored!.Callees : answer?.Callees is null && unlisted.Count == 0 ? null : [.. answer?.Callees ?? [], .. unlisted.Select(c => c + " (from the pseudocode)")], unresolved);
 
         var pseudocode = answer?.Pseudocode ?? stored?.Pseudocode;

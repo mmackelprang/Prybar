@@ -132,7 +132,7 @@ internal static partial class SpecCommand
             var again = entry.IsReopened ? " (it does not count any more, and the owner has to be asked again)" : "";
             var said = entry.SaidAt is { } at ? Labelled(redactor, $"The owner {what} on {Date(at)}{again}: ", entry.OwnerText) : [];
             if (entry.Review is not null)
-                said = [.. said, "  The code behind it changed, and nobody compared it with the changed code yet."];
+                said = [.. said, DescribeReview(entry.Review)];
             return entry.Decision == RebuildDecision.Undecided ? said : said.Concat(Labelled(redactor, "The owner decided: ", $"{NameOf(entry.Decision)}. {entry.DecisionReason}".Trim()));
         }
 
