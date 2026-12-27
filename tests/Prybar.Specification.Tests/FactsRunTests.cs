@@ -457,4 +457,186 @@ public sealed class FactsRunTests : IDisposable
         Put(Folder + "/Program.cs", "// A new build.\n" + await File.ReadAllTextAsync(Path.Combine(_project, Folder, "Program.cs")));
         (await RunAsync()).Changes.Gone.Should().ContainSingle().Which.Id.Should().Be("F-900");
     }
+
+    // ── A program in C++ ─────────────────────────────────────────────────────
+
+    private const string NoPseudocode = "The project has no pseudocode of ValvePanel.exe, so no rule could be read. Install Ghidra or zword (see prybar doctor), then run prybar native analyze --program and this command again.";
+
+    private static NativeBinaryInfo WithoutPseudocode(NativeBinaryInfo binary) => binary with { Functions = [.. binary.Functions.Select(f => f with { Pseudocode = null })] };
+
+    private static Dictionary<string, string> BytesIn(string folder) =>
+        Directory.EnumerateFiles(folder, "*", SearchOption.AllDirectories).Where(f => Path.GetFileName(f) != ".lock").ToDictionary(f => f, f => Convert.ToHexString(File.ReadAllBytes(f)));
+
+    private static async Task AddQuoteAsync(ValvePanelProject project, string file, string subject, string quote)
+    {
+        var spec = (await project.ReadFactsAsync()).Changes.Spec;
+        var fact = SpecFolder.Fact("F-900", FactKind.Code, quote, SourceSamples.LineWith(project.TextOf(file), quote), file) with { Subject = subject, Sha256 = (await project.Store.LoadAsync())!.Facts[0].Sha256 };
+        await project.Store.SaveAsync(spec with { Facts = [.. spec.Facts, fact] });
+    }
+
+    [Fact]
+    public async Task Program_without_pseudocode_is_refused_and_nothing_changes()
+    {
+        using var project = new ValvePanelProject();
+        project.Write(change: WithoutPseudocode);
+        foreach (var isAccepted in (bool[])[false, true])
+        {
+            (await FluentActions.Awaiting(() => project.ReadFactsAsync(isAccepted)).Should().ThrowAsync<InvalidDataException>()).WithMessage($"{NoPseudocode} The specification was not changed.");
+            BytesIn(Path.Combine(project.Folder, "spec")).Should().BeEmpty();
+        }
+
+        project.Write();
+        await AddQuoteAsync(project, "pseudocode/ValvePanel/Panel__Send.c", "Panel::Send", "return 0;");
+        var before = BytesIn(Path.Combine(project.Folder, "spec"));
+        project.Write(change: WithoutPseudocode);
+
+        (await FluentActions.Awaiting(() => project.ReadFactsAsync()).Should().ThrowAsync<InvalidDataException>()).WithMessage($"{NoPseudocode} Or add --accept-missing to go on without the facts from its pseudocode (5), which lose their ids. The specification was not changed.");
+        BytesIn(Path.Combine(project.Folder, "spec")).Should().BeEquivalentTo(before);
+
+        var changes = (await project.ReadFactsAsync(acceptMissing: true)).Changes;
+        changes.Gone.Should().HaveCount(5).And.Contain(f => f.Id == "F-900");
+        changes.Spec.Notes.Should().Contain("There are no rules from code, because no pseudocode of the program was copied.");
+
+        // Now the specification has no facts from pseudocode, and the option still counts.
+        before = BytesIn(Path.Combine(project.Folder, "spec"));
+        (await FluentActions.Awaiting(() => project.ReadFactsAsync()).Should().ThrowAsync<InvalidDataException>()).WithMessage($"{NoPseudocode} Or add --accept-missing to go on without rules from its code. The specification was not changed.");
+        BytesIn(Path.Combine(project.Folder, "spec")).Should().BeEquivalentTo(before);
+        (await project.ReadFactsAsync(acceptMissing: true)).Changes.Spec.Notes.Should().Contain("There are no rules from code, because no pseudocode of the program was copied.");
+    }
+
+    [Theory]
+    [InlineData("Panel::Send", "return 0;", true)]
+    [InlineData("FUN_00402000", "return 1;", false)] // In another build this can be another function.
+    public async Task Function_that_lost_its_pseudocode_is_refused_until_it_is_accepted(string subject, string quote, bool isRefused)
+    {
+        using var project = new ValvePanelProject();
+        project.Write();
+        await AddQuoteAsync(project, $"pseudocode/ValvePanel/{$"{subject}".Replace(':', '_')}.c", subject, quote);
+        var before = BytesIn(Path.Combine(project.Folder, "spec"));
+
+        // The library function calls the program, so it is still copied.
+        project.Write([isRefused ? ValvePanelProject.Send with { Pseudocode = null } : ValvePanelProject.Send, ValvePanelProject.Unnamed with { Pseudocode = null }, ValvePanelProject.Template], new TestPe.Extras { Data = [1, 2, 3] });
+        if (isRefused)
+        {
+            (await FluentActions.Awaiting(() => project.ReadFactsAsync()).Should().ThrowAsync<InvalidDataException>())
+                .WithMessage("spec/spec.json has facts from pseudocode*ValvePanel (3 facts): no pseudocode of the function any more.*--accept-missing*not changed.");
+            BytesIn(Path.Combine(project.Folder, "spec")).Should().BeEquivalentTo(before);
+        }
+        (await project.ReadFactsAsync(acceptMissing: isRefused)).Changes.Gone.Should().Contain(f => f.Id == "F-900");
+    }
+
+    [Fact]
+    public async Task Facts_of_an_unnamed_function_that_lost_its_pseudocode_are_not_lost_in_the_same_build()
+    {
+        using var project = new ValvePanelProject();
+        var unnamed = ValvePanelProject.Unnamed with { Pseudocode = "\nvoid FUN_00402000(void)\n\n{\n  puts(\"open\");\n}\n" };
+        project.Write([ValvePanelProject.Main, unnamed]);
+        await project.ReadFactsAsync();
+
+        project.Write([ValvePanelProject.Main, unnamed with { Pseudocode = null }]);
+        (await FluentActions.Awaiting(() => project.ReadFactsAsync()).Should().ThrowAsync<InvalidDataException>()).WithMessage("*ValvePanel (1 fact): no pseudocode of the function any more.*");
+
+        // In another build, the function at this address can be another one.
+        project.Write([ValvePanelProject.Main, unnamed with { Pseudocode = null }], new TestPe.Extras { Data = [1, 2, 3] });
+        (await project.ReadFactsAsync()).Changes.Gone.Should().ContainSingle().Which.Subject.Should().Be("unnamed function");
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Refusal_names_the_functions_without_pseudocode_and_their_facts(bool isNewBuild)
+    {
+        using var project = new ValvePanelProject();
+        var functions = Enumerable.Range(1, 7).Select(i => ValvePanelProject.Unnamed with { Name = $"Close{i}", IsGeneratedName = false, Origin = CodeOrigin.Own, EntryAddress = $"0x0040200{i}", Pseudocode = $"\nvoid Close{i}(void)\n\n{{\n  puts(\"closed {i}\");\n}}\n" }).ToList();
+        project.Write([ValvePanelProject.Main, .. functions]);
+        await project.ReadFactsAsync();
+        var facts = (await project.Store.LoadAsync())!.Facts.Where(f => f.Subject.StartsWith("Close", StringComparison.Ordinal)).Select(f => f.Id).ToList();
+        facts.Should().HaveCount(7);
+        var extras = isNewBuild ? new TestPe.Extras { Data = [1, 2, 3] } : null;
+
+        project.Write([ValvePanelProject.Main, functions[0] with { Pseudocode = null }, .. functions[1..]], extras);
+        var one = (await FluentActions.Awaiting(() => project.ReadFactsAsync()).Should().ThrowAsync<InvalidDataException>()).Which.Message;
+        one.Should().Contain($"ValvePanel (1 fact): no pseudocode of the function any more. The engine gave none for Close1. The fact is {facts[0]}.").And.Contain("--no-cache").And.Contain("--accept-missing").And.NotContain("prybar doctor");
+
+        project.Write([ValvePanelProject.Main, .. functions.Select(f => f with { Pseudocode = null })], extras);
+        var many = (await FluentActions.Awaiting(() => project.ReadFactsAsync()).Should().ThrowAsync<InvalidDataException>()).Which.Message;
+        many.Should().Contain("The engine gave none for Close1, Close2, Close3, Close4, Close5 and 2 more functions.").And.Contain($"The facts are {string.Join(", ", facts.Take(5))} and 2 more facts.");
+
+        // Nobody looked at the program, so nothing is said about it.
+        var changes = (await project.ReadFactsAsync(acceptMissing: true)).Changes;
+        changes.Gone.Select(f => f.Id).Should().BeEquivalentTo(facts);
+        changes.Spec.GoneWithoutChange.Should().Equal(facts.ToDictionary(f => f, _ => GoneReason.NoPseudocode));
+        OwnerRun.ChangeOf(changes.Spec, [facts[0]], "answer", id => id).Should().Be($"Nobody knows whether something that your answer was based on is still in the program, because the analysis gave no code of it this time ({facts[0]}).");
+        (await project.Store.LoadAsync())!.GoneWithoutChange.Should().HaveCount(7);
+    }
+
+    [Fact]
+    public async Task Refusal_names_a_function_without_a_name_as_the_engine_does()
+    {
+        using var project = new ValvePanelProject();
+        var unnamed = ValvePanelProject.Unnamed with { Pseudocode = "\nvoid FUN_00402000(void)\n\n{\n  puts(\"open\");\n}\n" };
+        project.Write([ValvePanelProject.Main, unnamed]);
+        await project.ReadFactsAsync();
+
+        project.Write([ValvePanelProject.Main, unnamed with { Pseudocode = null }]);
+        (await FluentActions.Awaiting(() => project.ReadFactsAsync()).Should().ThrowAsync<InvalidDataException>()).WithMessage("*The engine gave none for FUN_00402000. The fact is F-*");
+    }
+
+    [Fact]
+    public async Task Library_with_the_name_of_the_program_needs_no_pseudocode()
+    {
+        using var project = new ValvePanelProject();
+        // Prybar finds no facts in it.
+        var open = ValvePanelProject.Main with { Name = "Open", Pseudocode = "\nint Open(int iVar1)\n\n{\n  return iVar1;\n}\n" };
+        project.Write(library: [open], libraryName: "ValvePanel.dll");
+        await AddQuoteAsync(project, "pseudocode/ValvePanel/Panel__Send.c", "Panel::Send", "return 0;");
+
+        project.Write(library: [open with { Pseudocode = null }], libraryName: "ValvePanel.dll");
+        (await project.ReadFactsAsync()).Changes.Gone.Should().BeEmpty("the facts are from the program");
+
+        project.Write(library: [open], libraryName: "ValvePanel.dll");
+        await project.ReadFactsAsync();
+        var spec = (await project.Store.LoadAsync())!;
+        var fact = SpecFolder.Fact("F-901", FactKind.Code, "return iVar1;", SourceSamples.LineWith(project.TextOf("pseudocode/ValvePanel-2/Open.c"), "return iVar1;"), "pseudocode/ValvePanel-2/Open.c") with { Subject = "Open", Sha256 = spec.Facts[0].Sha256 };
+        await project.Store.SaveAsync(spec with { Facts = [.. spec.Facts, fact] });
+        project.Write(library: [open with { Pseudocode = null }], libraryName: "ValvePanel.dll");
+        (await FluentActions.Awaiting(() => project.ReadFactsAsync()).Should().ThrowAsync<InvalidDataException>()).WithMessage("*ValvePanel-2 (1 fact): no pseudocode.*");
+    }
+
+    [Fact]
+    public async Task Pseudocode_that_is_not_copied_does_not_keep_the_facts()
+    {
+        using var project = new ValvePanelProject();
+        project.Write();
+        await AddQuoteAsync(project, "pseudocode/ValvePanel/Panel__Send.c", "Panel::Send", "return 0;");
+        var before = BytesIn(Path.Combine(project.Folder, "spec"));
+
+        project.Write([ValvePanelProject.Main with { Pseudocode = null }, ValvePanelProject.Library]);
+        (await FluentActions.Awaiting(() => project.ReadFactsAsync()).Should().ThrowAsync<InvalidDataException>())
+            .WithMessage("spec/spec.json has facts from pseudocode*ValvePanel (5 facts): only library functions still have pseudocode.*--accept-missing*not changed.");
+        BytesIn(Path.Combine(project.Folder, "spec")).Should().BeEquivalentTo(before);
+
+        (await project.ReadFactsAsync(acceptMissing: true)).Changes.Gone.Should().HaveCount(5).And.Contain(f => f.Id == "F-900");
+        // Nothing can be lost any more.
+        (await project.ReadFactsAsync()).Changes.Spec.Notes.Should().Contain("There are no rules from code, because no pseudocode of the program was copied.");
+    }
+
+    [Fact]
+    public async Task Lost_pseudocode_of_a_library_is_refused_until_it_is_accepted()
+    {
+        using var project = new ValvePanelProject();
+        var open = ValvePanelProject.Main with { Name = "Open" };
+        project.Write(library: [open]);
+        await AddQuoteAsync(project, "pseudocode/ValveIo/Open.c", "Open", "return iVar1;");
+        var before = BytesIn(Path.Combine(project.Folder, "spec"));
+
+        project.Write(library: [open with { Pseudocode = null }]);
+        (await FluentActions.Awaiting(() => project.ReadFactsAsync()).Should().ThrowAsync<InvalidDataException>())
+            .WithMessage("spec/spec.json has facts from pseudocode that the project does not have any more*ValveIo (2 facts): no pseudocode.*--accept-missing*not changed.");
+        BytesIn(Path.Combine(project.Folder, "spec")).Should().BeEquivalentTo(before);
+
+        // A library that the program does not have any more is gone, which is right.
+        project.Write();
+        (await project.ReadFactsAsync()).Changes.Gone.Should().Contain(f => f.Id == "F-900");
+    }
 }

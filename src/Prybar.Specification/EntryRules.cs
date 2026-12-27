@@ -252,7 +252,8 @@ internal sealed partial class EntryRules
         return "It is \"observed\", but no fact in basedOn is an observation. Reading code is none: use \"fromCode\", or \"inferred\" with a reason.";
     }
 
-    private static bool IsObservation(SpecFact fact) => !fact.ByAgent
+    /// <summary>The words of a message are literally in C# source, but an engine can take a text for another one.</summary>
+    private static bool IsObservation(SpecFact fact) => !fact.ByAgent && !fact.File.StartsWith(EvidenceCopies.PseudocodeFolder, StringComparison.Ordinal)
         && (fact.Kind == FactKind.Message || fact.Evidence == EvidenceKind.Observation && !fact.File.StartsWith(EvidenceCopies.SourceCopies, StringComparison.Ordinal));
 
     public static string NameOf(EntryKind kind) => kind switch

@@ -54,7 +54,7 @@ public sealed partial class FunctionOriginTests
     [Fact]
     public async Task Script_and_runner_have_the_same_version()
     {
-        GhidraHeadlessRunner.ScriptVersion.Should().Be("3");
+        GhidraHeadlessRunner.ScriptVersion.Should().Be("8");
         Version().Match(await ReadScriptAsync()).Groups["version"].Value.Should().Be(GhidraHeadlessRunner.ScriptVersion);
     }
 

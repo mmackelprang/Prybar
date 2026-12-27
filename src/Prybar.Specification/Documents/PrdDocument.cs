@@ -31,6 +31,19 @@ public static class PrdDocument
             parts.Paragraph("No feature is written yet.");
         foreach (var feature in features)
             parts.Statement(feature);
+        if (parts.Native is not null)
+            Screens(parts);
+    }
+
+    /// <summary>What a user can see or press, only as numbers: the lists are long.</summary>
+    private static void Screens(DocumentParts parts)
+    {
+        var facts = parts.Resources();
+        var found = new (string File, string One, string Many)[] { (ResourceCopies.Menus, "menu", "menus"), (ResourceCopies.Dialogs, "dialog", "dialogs"), (ResourceCopies.Shortcuts, "shortcut key", "shortcut keys"), (ResourceCopies.Texts, "text", "texts") }
+            .Select(k => (k.One, k.Many, Count: k.File is ResourceCopies.Menus or ResourceCopies.Dialogs ? facts[k.File].DistinctBy(f => f.Subject).Count() : facts[k.File].Count())).Where(k => k.Count > 0)
+            .Select(k => DocumentParts.Many(k.Count, k.One, k.Many)).ToList();
+        if (found.Count > 0)
+            parts.Paragraph($"Among the facts from the resources of its files are {(found.Count == 1 ? found[0] : $"{string.Join(", ", found.SkipLast(1))} and {found[^1]}")}, *observed*. Whether the program shows all of them is not known. `design.md` lists them under Menus, dialogs and shortcut keys.");
     }
 
     /// <summary>No file of a program says this, so only a question that asks for it is shown.</summary>
@@ -102,7 +115,7 @@ public static class PrdDocument
         var commands = parts.Facts(FactKind.SqlText).Count;
         if (tables.Count + procedures.Count == 0)
         {
-            parts.Paragraph(entries.Count + commands == 0 ? "Nothing about its data was found." : "No mapped table was found that its code certainly uses." + Commands());
+            parts.Paragraph(parts.Native is not null ? (entries.Count == 0 ? "Nothing about its data is written yet. " : "") + "`design.md` lists the files, settings and other parts of Windows that its code uses." : entries.Count + commands == 0 ? "Nothing about its data was found." : "No mapped table was found that its code certainly uses." + Commands());
             return;
         }
         parts.Paragraph($"What its code uses in a database, {DocumentParts.FromCode}. A mapped table is one that the code describes. `design.md` has the details.");

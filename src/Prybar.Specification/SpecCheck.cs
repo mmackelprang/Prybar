@@ -215,7 +215,7 @@ public static class SpecCheck
         }
         problems.AddRange(rules.Circles().Select(c => Error(c[0], $"basedOn: {DraftMerger.CircleProblem(c)}")));
         problems.AddRange(rules.OpenAgain().Select(q => Warning(q.Id, $"it is open again, because {q.Reason}. Ask the owner again.")));
-        problems.AddRange(EntryReviews.Open(spec).Select(r => Warning(r.Id, $"it may no longer be true. {EntryReviews.Describe(r, "", m => m)} Compare it with the code, and send it again in a draft for `prybar spec apply`, also when it did not change.")));
+        problems.AddRange(EntryReviews.Open(spec).Select(r => Warning(r.Id, $"it may no longer be true. {EntryReviews.Describe(r, "", m => m)} Compare it with {Behind(r)}, and send it again in a draft for `prybar spec apply`, also when it did not change.")));
         problems.AddRange(EntryReviews.Doubts(spec, answers).Select(d => Warning(d.Entry.Id, $"the owner's {d.Said} has to be asked again. {d.Describe(spec, id => id, text => text)} {OwnerRun.HowToConfirm(d)}")));
         problems.AddRange(OnlyEvidence(spec));
         // Without entries, none uses a fact.
@@ -227,6 +227,13 @@ public static class SpecCheck
             .Select(id => Warning(id, "spec/answers.json has words of the owner about it, but there is no such entry. Find the entry that they belong to now, and ask the owner to say it again there.")));
         return problems;
     }
+
+    private static string Behind(EntryReview review) => EntryReviews.BehindOf([review]) switch
+    {
+        ChangedBehind.Resources => "the lines in spec/evidence/resources",
+        ChangedBehind.Both => "the code and with the lines in spec/evidence/resources",
+        _ => "the code",
+    };
 
     private static string? CertaintyProblem(SpecEntry entry, EntryRules rules, HashSet<string> asked)
     {

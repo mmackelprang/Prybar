@@ -257,6 +257,22 @@ public sealed class EngineOrderTests : IDisposable
     }
 
     [Fact]
+    public async Task Addresses_without_a_function_stay_with_the_functions()
+    {
+        const string export = """{"functionCount":1,"functions":[{"name":"FUN_2","entry":"0x00002000"}],"addressesWithoutFunction":[{"address":"0x00002100","handedOverBy":["0x00002000"]}]}""";
+        using var broken = new FakeGhidra(succeeds: false);
+
+        var first = await AnalyzeAsync(X86, Zword(), await SeedGhidraAsync(export));
+        var failed = await AnalyzeAsync(X86, Zword(), broken.Launcher, o => o with { UseCache = false });
+
+        first.AddressesWithoutFunction.Should().BeEquivalentTo([new AddressWithoutFunction("0x00002100", ["0x00002000"])]);
+        first.Limitations.Should().Contain(l => l.StartsWith(NativeBinaryAnalyzer.WithoutFunction + " (1)."));
+        failed.AddressesWithoutFunction.Should().BeNull();
+        EarlierResults.Keep(first, failed).AddressesWithoutFunction.Should().BeEquivalentTo(first.AddressesWithoutFunction);
+        EarlierResults.Keep(first, await AnalyzeAsync(X86, Zword(), await SeedGhidraAsync())).AddressesWithoutFunction.Should().BeEmpty();
+    }
+
+    [Fact]
     public async Task Functions_of_Ghidra_stay_when_it_is_not_found_later()
     {
         var first = await AnalyzeAsync(X86, Zword(), await SeedGhidraAsync());

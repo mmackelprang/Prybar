@@ -35,7 +35,7 @@ prybar native search  --project my-target --query <text>
 prybar native function --project my-target --name <fn>
 prybar export native-report --project my-target   # readable document about the native code
 
-# Specification of one .NET program: PRD, design document, test plan and questions to its owner
+# Specification of one Windows program (.NET, C or C++): PRD, design document, test plan and questions to its owner
 prybar native analyze --project my-target --program <file>
 prybar spec facts     --project my-target                        # then agents/spec-writer.md drafts, agents/spec-critic.md doubts
 prybar spec apply     --project my-target --file <draft.json> [--update] [--ids]
@@ -78,7 +78,7 @@ prybar project rerun    --name my-target
    - For web targets: guides capture, imports, runs analysis, dispatches specialists
    - For APK targets: decompiles, runs BLE analysis, traces data flows, dispatches the Native Analyzer for `lib/*.so`, asks for HCI logs
    - For desktop targets: inventories the application folder, dispatches the Native Analyzer, writes the native report
-   - For one .NET program to understand or rebuild: collects the facts, dispatches the Spec Writer and then the Spec Critic (never the same agent, at most three rounds), asks the owner, exports the documents
+   - For one Windows program (.NET, C or C++) to understand or rebuild: collects the facts, dispatches the Spec Writer and then the Spec Critic (never the same agent, at most three rounds), asks the owner, exports the documents
    - For hybrid targets: coordinates both web and BLE investigation paths
 3. For each round, the Lead dispatches specialist sub-agents via Claude Code's `Agent` tool
 4. Specialists execute their tasks using Prybar CLI commands and report findings
@@ -97,7 +97,7 @@ Each investigation lives in `.prybar-projects/{name}/` with:
 - `knowledge/` — accumulated structured findings (endpoints, cookies, protocols, dependencies, BLE profiles, correlations, native binaries)
 - `knowledge/app-inventory.json`: files of a desktop application, with a reason for each one that was not analyzed
 - `knowledge/unknowns.json` — residual-unknowns ledger: open questions with suggested actions, merged by id, never silently dropped
-- `spec/`: the specification of one program. `spec.json` is written by Prybar, `evidence/` holds redacted copies of source and settings, and `answers.json` the words of the owner, exactly as given
+- `spec/`: the specification of one program. `spec.json` is written by Prybar, `evidence/` holds redacted copies of source or pseudocode, menus and dialogs, and settings, and `answers.json` the words of the owner, exactly as given
 - `spec-draft.json`: the last draft of the Spec Writer
 - `native/` — copied binaries and debug files (PDB), C# source of .NET files, zword and Ghidra working data and the content-addressed analysis cache
 - `output/` — final exports and diagrams (canonical filenames when using `--project` flag)

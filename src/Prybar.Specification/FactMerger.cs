@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text.RegularExpressions;
 using Prybar.Core.Utilities;
+using Prybar.Specification.Facts;
 
 namespace Prybar.Specification;
 
@@ -24,7 +25,7 @@ public static partial class FactMerger
     internal static bool SaysLines(string limitation) => OnLines().IsMatch(limitation);
 
     // As Join writes it.
-    [GeneratedRegex("^This is on ([0-9]+) lines, and the first one is given\\.", RegexOptions.CultureInvariant)]
+    [GeneratedRegex("^This is on ([0-9]+) lines, and (?:the first one|one of them) is given\\.", RegexOptions.CultureInvariant)]
     private static partial Regex OnLines();
 
     internal const string OtherLimits = "What else is said here is not true for all of them.";
@@ -35,8 +36,9 @@ public static partial class FactMerger
     /// <param name="findAgain">Looks for the quote of a fact that an agent added, and returns the fact with its new place, or null.</param>
     /// <param name="answers">What the owner said: an id that only an answer names is not given out again.</param>
     /// <param name="isSameFile">Whether the file that a fact was read from is still the same; null when that is not known.</param>
+    /// <param name="follow">Chooses, for an earlier fact on an unnamed function, the place to show from all that say the same now: such functions have no name that tells them apart.</param>
     /// <exception cref="InvalidDataException">An id of the earlier specification is missing, used twice or retired. Any repair would be a guess at which one an answer means.</exception>
-    public static FactChanges Merge(AppSpec? earlier, string program, FoundFacts found, Func<SpecFact, SpecFact?> findAgain, OwnerAnswers answers, Func<SpecFact, bool>? isSameFile = null)
+    public static FactChanges Merge(AppSpec? earlier, string program, FoundFacts found, Func<SpecFact, SpecFact?> findAgain, OwnerAnswers answers, Func<SpecFact, bool>? isSameFile = null, Func<SpecFact, IReadOnlyList<SpecFact>, SpecFact>? follow = null)
     {
         ArgumentNullException.ThrowIfNull(program);
         ArgumentNullException.ThrowIfNull(found);
@@ -47,9 +49,10 @@ public static partial class FactMerger
         CheckIds(spec);
         var ids = new SpecIds(spec, answers);
         var now = Join(found.Facts).ToDictionary(f => (f.Kind, f.Subject, f.Value));
+        var unnamed = found.Facts.Where(f => PseudocodeFacts.IsUnnamed(f.Subject)).ToLookup(f => (f.Kind, f.Subject, f.Value));
         var facts = new List<SpecFact>();
         var gone = new List<SpecFact>();
-        var foundAgain = spec.Facts.ToDictionary(f => f.Id, f => f.ByAgent ? findAgain(f) : now.Remove((f.Kind, f.Subject, f.Value), out var same) ? same : null, StringComparer.Ordinal);
+        var foundAgain = spec.Facts.ToDictionary(f => f.Id, f => f.ByAgent ? findAgain(f) : now.Remove((f.Kind, f.Subject, f.Value), out var same) || now.Remove((f.Kind, f.Subject, InWordsOfNow(f)), out same) ? AtItsPlace(f, same) : null, StringComparer.Ordinal);
         foreach (var fact in spec.Facts)
         {
             if (foundAgain[fact.Id] is { } again)
@@ -69,7 +72,13 @@ public static partial class FactMerger
             Notes = [.. found.Notes.Distinct(StringComparer.Ordinal)],
             GoneWithoutChange = WithReason(spec, gone.Where(f => isSameFile?.Invoke(f) == true).Select(f => f.Id), GoneReason.ReadDifferently),
         }, added, kept, gone);
+
+        SpecFact AtItsPlace(SpecFact before, SpecFact same) => follow is null || InOrder(unnamed[(same.Kind, same.Subject, same.Value)]).ToList() is not { Count: > 0 } places ? same
+            : follow(before, places) is var place ? same with { File = place.File, Line = place.Line, Quote = place.Quote, Sha256 = place.Sha256 } : same;
     }
+
+    /// <summary>The value as Prybar writes it now, so that new words for the same thing do not cost an id.</summary>
+    private static string InWordsOfNow(SpecFact fact) => fact.Kind == FactKind.SystemCall ? fact.Value.Replace(PseudocodeFacts.NotFixedBefore, PseudocodeFacts.NotFixed, StringComparison.Ordinal) : fact.Value;
 
     internal static Dictionary<string, GoneReason> WithReason(AppSpec spec, IEnumerable<string> gone, GoneReason reason)
     {
@@ -130,7 +139,9 @@ public static partial class FactMerger
             }
             var limitations = all.SelectMany(f => f.Limitations).Distinct(StringComparer.Ordinal).ToList();
             var isSameForAll = all.TrueForAll(f => limitations.TrueForAll(l => f.Limitations.Contains(l, StringComparer.Ordinal)));
-            var count = string.Create(CultureInfo.InvariantCulture, $"This is on {places} lines, and the first one is given.");
+            // In a new build, a fact from pseudocode keeps the function that it had, which need not be the first one.
+            var given = PseudocodeFile.IsOne(all[0].File) ? "one of them" : "the first one";
+            var count = string.Create(CultureInfo.InvariantCulture, $"This is on {places} lines, and {given} is given.");
             yield return all[0] with { Limitations = [.. limitations, .. lineEnds, isSameForAll ? count : $"{count} {OtherLimits}"] };
         }
     }

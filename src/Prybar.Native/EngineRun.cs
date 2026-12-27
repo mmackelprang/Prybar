@@ -55,6 +55,8 @@ internal sealed class EngineRun(
 
     public int? FunctionTotal { get; private set; }
 
+    public IReadOnlyList<AddressWithoutFunction>? AddressesWithoutFunction { get; private set; }
+
     /// <summary>Null when the program names no debug file.</summary>
     public DebugFileInfo? DebugFile => _debugFile?.InfoFor(_debugFileLoaded);
 
@@ -449,7 +451,7 @@ internal sealed class EngineRun(
             found.Add(string.Create(CultureInfo.InvariantCulture, $"Function list truncated to {sweep.Functions.Count} of {sweep.TotalFunctions} (raise --max-functions)."));
         if (namesError is not null)
             found.Add($"zword function names incomplete: {namesError}");
-        found.Add("Callers and callees are not stored for zword; `prybar native function` asks for one function. Referenced strings come from the pseudocode and can be incomplete.");
+        found.Add(NativeKnowledge.CallsNotStored);
         if (!options.Decompile)
             found.Add(NoPseudocode);
         if (_debugFile?.NoteFor(null) is { } note)
@@ -494,6 +496,7 @@ internal sealed class EngineRun(
         providers.Add("ghidra");
         Functions = ghidra.Export.Functions;
         FunctionTotal = ghidra.Export.FunctionCount;
+        AddressesWithoutFunction = ghidra.Export.AddressesWithoutFunction;
         MarkExports(ghidra.Export.Starts);
         _debugFileLoaded = ghidra.Export.DebugFileLoaded;
         if (options.DebugFile is { } provided)
@@ -507,6 +510,10 @@ internal sealed class EngineRun(
             notes.Add(note);
         if (ghidra.Export.Truncated)
             notes.Add($"Ghidra export truncated to {options.MaxFunctions} of {ghidra.Export.FunctionCount} functions (raise --max-functions). Library code and stubs are left out first.");
+        if (ghidra.Export.FunctionsUndone > 0)
+            notes.Add($"Functions whose address is only handed over can be missing ({ghidra.Export.FunctionsUndone}): with them, Ghidra changed functions that it had found before.");
+        if (ghidra.Export.AddressesWithoutFunction.Count > 0)
+            notes.Add($"{NativeBinaryAnalyzer.WithoutFunction} ({ghidra.Export.AddressesWithoutFunction.Count}). What runs there can be missing: the pseudocode shows only an address, such as &LAB_00401000 or &DAT_00401000.");
         if (!options.Decompile)
             notes.Add(NoPseudocode);
         else if (Functions.All(f => f.Pseudocode is null))

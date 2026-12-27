@@ -109,6 +109,12 @@ public sealed record NativeFunction
     public IReadOnlyList<string> Callers { get; init; } = [];
     public IReadOnlyList<string> Callees { get; init; } = [];
 
+    /// <summary>
+    /// The functions that hand over the address of this one, or store it. Not null only where Prybar had to tell Ghidra that a
+    /// function begins here, because nothing in the program calls it by its address.
+    /// </summary>
+    public IReadOnlyList<string>? HandedOverBy { get; init; }
+
     /// <summary>String literals referenced from the function body.</summary>
     public IReadOnlyList<string> ReferencedStrings { get; init; } = [];
 
@@ -124,7 +130,7 @@ public sealed record NativeFunction
     /// <summary>Return type, name and parameters, partly inferred. Ghidra only.</summary>
     public string? Signature { get; init; }
 
-    /// <summary>The engine made the name up from the address (<c>FUN_00401000</c>, <c>sub_401000</c>).</summary>
+    /// <summary>The engine made the name up from the address (<c>FUN_00401000</c>, <c>sub_401000</c>, <c>Catch@00401000</c>).</summary>
     public bool IsGeneratedName { get; init; }
 
     public CodeOrigin Origin { get; init; }
@@ -132,6 +138,11 @@ public sealed record NativeFunction
     /// <summary>Name of the source file without its folder, which can hold the name of a person.</summary>
     public string? SourceFile { get; init; }
 }
+
+/// <summary>An address that looks like code, but where no function was found.</summary>
+/// <param name="Address">The address, written like <see cref="NativeFunction.EntryAddress"/>.</param>
+/// <param name="HandedOverBy">The entry addresses of the functions that hand it over or store it.</param>
+public sealed record AddressWithoutFunction(string Address, IReadOnlyList<string> HandedOverBy);
 
 /// <summary>What became of the debug file (PDB) that a Windows program names.</summary>
 public enum DebugFileState
@@ -198,6 +209,12 @@ public sealed record NativeBinaryInfo
 
     /// <summary>How many functions the engine found; more than <see cref="Functions"/> holds when that list was truncated.</summary>
     public int? FunctionTotal { get; init; }
+
+    /// <summary>
+    /// Addresses that look like code and that the program hands over, but where Ghidra found no function. Null when nobody
+    /// looked for them, or when the result is from an earlier Prybar, which stored only their number, in a limitation.
+    /// </summary>
+    public IReadOnlyList<AddressWithoutFunction>? AddressesWithoutFunction { get; init; }
 
     /// <summary>The debug file that belongs to <see cref="Functions"/>; null for a file that is no Windows program.</summary>
     public DebugFileInfo? DebugFile { get; init; }

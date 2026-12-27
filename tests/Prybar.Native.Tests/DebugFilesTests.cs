@@ -920,16 +920,37 @@ public sealed class DebugFilesTests : IDisposable
         using var ghidra = new FakeGhidra(succeeds: true, withDebugFile: "hang");
         using var stop = new CancellationTokenSource();
 
-        var stopping = Task.Run(async () =>
-        {
-            while (ghidra.Runs == 0)
-                await Task.Delay(20);
-            await stop.CancelAsync();
-        });
-        await FluentActions.Awaiting(() => AnalyzeAsync(Program(Recorded), ghidra, Write("app/Shop.pdb", "x"), ct: stop.Token)).Should().ThrowAsync<OperationCanceledException>();
-        await stopping;
+        var (program, debugFile) = (Program(Recorded), Write("app/Shop.pdb", "x"));
+        var analysis = Task.Run(async () => await AnalyzeAsync(program, ghidra, debugFile, ct: stop.Token));
+        var started = ghidra.FirstRunAsync(stop.Token);
+        // Whatever ends first, the run is cancelled, so that a mistake in the waiting does not look like one of the analysis.
+        await Task.WhenAny(analysis, started);
+        await stop.CancelAsync();
+        await started;
+        await FluentActions.Awaiting(() => analysis).Should().ThrowAsync<OperationCanceledException>();
 
         ghidra.Runs.Should().Be(1);
+    }
+
+    [Fact]
+    public async Task Runs_of_the_script_can_be_read_while_it_writes()
+    {
+        using var ghidra = new FakeGhidra(succeeds: true);
+        using var stop = new CancellationTokenSource();
+        var file = Path.Combine(ghidra.Root, "runs.txt");
+        await File.WriteAllTextAsync(file, "run\n");
+
+        await using (new FileStream(file, FileMode.Append, FileAccess.Write, FileShare.ReadWrite))
+            ghidra.Runs.Should().Be(1);
+
+        Task started;
+        await using (new FileStream(file, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+        {
+            FluentActions.Invoking(() => ghidra.Runs).Should().Throw<IOException>("only the waiting may take it as not yet known");
+            started = ghidra.FirstRunAsync(stop.Token);
+            started.IsCompleted.Should().BeFalse();
+        }
+        await started.WaitAsync(TimeSpan.FromSeconds(30));
     }
 
     [Theory]

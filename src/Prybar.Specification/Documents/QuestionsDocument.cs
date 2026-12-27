@@ -12,6 +12,7 @@ public static class QuestionsDocument
         Open(parts);
         Answered(parts);
         Earlier(parts);
+        NotRead(parts);
         NotInTheFiles(parts);
         parts.LabelsSection();
         parts.Evidence();
@@ -92,6 +93,20 @@ public static class QuestionsDocument
             return parts.Names(ids);
         var others = ids.Except(tests, StringComparer.Ordinal).ToList();
         return (others.Count == 0 ? "" : parts.Names(others) + ", and ") + $"{DocumentParts.Many(tests.Count, "test")} in `test-plan.md`";
+    }
+
+    /// <summary>Only for a program in C or C++. These come from the analysis and have no id for an answer.</summary>
+    private static void NotRead(DocumentParts parts)
+    {
+        var open = EvidenceCopies.OpenAbout(parts.Input.Knowledge).ToList();
+        if (open.Count == 0)
+            return;
+        parts.Section("Files that were not found or not read");
+        parts.Paragraph("A part of what the program does can be in these files. When the agent has asked about one of them, the question stands above with an id, and you answer it there. Otherwise there is nothing to answer with a command. In both cases, do what stands behind it:");
+        parts.List(open.Select(u => $"{parts.Text(u.Question)} {(
+            EvidenceCopies.IsMissing(u) ? "If you have such a file, put it beside the program, and run `prybar native analyze` and `prybar spec facts` again as before. Then ask the agent to bring the specification up to date."
+            : EvidenceCopies.IsSettingsLike(u) ? "Open it with a text editor. When its lines look like settings of the program, tell the agent what they are and which values you use, without passwords."
+            : "Tell the agent what you know about it.")}"));
     }
 
     private static void NotInTheFiles(DocumentParts parts)

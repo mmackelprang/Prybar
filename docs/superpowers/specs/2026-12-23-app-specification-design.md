@@ -161,15 +161,35 @@ Step 2a brought what the analysis itself was missing:
 - Functions are own, library or unknown code, by the source files in the debug file. Without one, only known library
   functions are recognized, and the rest is unknown.
 
-Still open for the specification: a function can be decompiled partially, with call arguments that are not known, and
-texts can appear as addresses. Replace an address of a text by the text, and say when an argument is not known. An
-optimized library function can hold the program's own code, so the specification counts and names library functions
-that it does not cover instead of leaving them out.
+The specification of such a program has the pseudocode as its evidence:
 
-The specification additionally needs the external interfaces that native code reaches through system calls, and the
-messages sent through them. Facts from partial pseudocode have low confidence and say
-so. Where the order of the parts of a message cannot be established from the code, that is a question or a recording,
-not a requirement.
+- `spec/evidence/pseudocode/` has one file for each function. Its head says where the name comes from, whose code it is,
+  what it calls, and which texts lie behind the addresses in the code. `functions.txt` names library functions, stubs and
+  functions without pseudocode, because an optimized library function can hold the program's own code.
+- Facts are what the program asks of Windows (`SystemCall`, with the names of the parameters), messages, exit codes, other
+  texts, the order of the calls in `main`, and libraries that are not a part of Windows. An argument that the engine did not
+  find is "(not known)". A fact from a function that was read only partially says so.
+- Nothing from pseudocode is observed. Where the order of the parts of a message, or a limit behind an address, cannot be
+  established from the code, that is a question to the owner and not a requirement. The instructions for the agents name the
+  traps of pseudocode.
+- A new build is compared function by function without the addresses. Numbers and tables that the code only points to are not
+  compared, and the output says so.
+- `design.md` lists what the program uses of Windows by area, and the libraries that have to be installed.
+
+- Menus, dialogs, shortcut keys and texts from the resources of the file are copied to `spec/evidence/resources/`, one item in
+  a line, and each item is a fact. They are *observed*: they stand in the file like that, and nothing says when the program
+  shows them. A new build compares them too.
+- Texts of up to three characters are copied from the data of the file when the code points to them, because the engines leave
+  many of them out.
+- The function with which the C library starts the program is copied although it is library code: it shows which function is the
+  main one when nothing has a name.
+- A function whose address is only handed over, such as a window procedure or the work of a thread, is copied too, and its head
+  says so. The steps of the main function do not have it, because they are only calls.
+- The analysis has to be made in the same way each time. When another engine, a lower limit of functions, or a debug file that
+  came or went would cost facts, `spec facts` changes nothing and says how to get back.
+
+Not covered: pictures and other data in the resources, windows that the program makes in its code, calls through pointers, and
+programs in Visual Basic, most of whose rules are not in the pseudocode.
 
 ## Rebuild checklist
 

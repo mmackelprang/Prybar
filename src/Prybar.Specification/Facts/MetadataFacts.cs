@@ -29,11 +29,29 @@ internal static partial class MetadataFacts
     internal const string Copyright = "copyright";
     internal const string Description = "description";
 
+    /// <summary>What the header of a native program asks of Windows, and its two values.</summary>
+    internal const string Subsystem = "subsystem";
+    internal const string Console = "console program";
+    internal const string Windows = "program with windows";
+    internal const string SubsystemLimit = "This is what the header asks of Windows. What the program shows is not said there.";
+
+    /// <summary>Where a native program lies in memory. It changes with each build and says nothing about the program, so it is no fact.</summary>
+    internal const string AddressRange = "address range";
+
+    /// <summary>How many functions of a native program are in the evidence, and whether short texts are shown in them. No fact either: another engine finds others.</summary>
+    internal const string Pseudocode = "pseudocode";
+
+    /// <summary>A library that a native program needs and that is no part of Windows.</summary>
+    internal const string Library = "library";
+
+    /// <summary>What could not be read when the import tables of a native program are empty or damaged.</summary>
+    internal const string Libraries = "the libraries that the program needs";
+
     /// <summary>A line that says what could not be read, and why.</summary>
     internal const string NotRead = "not read";
 
     /// <summary>What a program says about its build, in the order in which it is shown.</summary>
-    internal static readonly IReadOnlyList<string> OfBuild = [PdbFile, Processor, Build, Product, Company, Copyright, Description];
+    internal static readonly IReadOnlyList<string> OfBuild = [Subsystem, PdbFile, Processor, Build, Product, Company, Copyright, Description];
 
     private static readonly Dictionary<string, (FactKind Kind, string? Limitation)> Labels = new(StringComparer.Ordinal)
     {
@@ -42,6 +60,7 @@ internal static partial class MetadataFacts
         ["assembly version"] = (FactKind.Metadata, null),
         ["file version"] = (FactKind.Metadata, null),
         ["reference"] = (FactKind.Reference, null),
+        [Library] = (FactKind.Reference, null),
         ["native call"] = (FactKind.NativeCall, CallLimit),
         ["address"] = (FactKind.Address, AddressLimit),
     };
@@ -49,7 +68,7 @@ internal static partial class MetadataFacts
     static MetadataFacts()
     {
         foreach (var label in OfBuild)
-            Labels[label] = (FactKind.Metadata, null);
+            Labels[label] = (FactKind.Metadata, label == Subsystem ? SubsystemLimit : null);
     }
 
     public static FoundFacts Extract(EvidenceFile file, string text)
@@ -73,6 +92,8 @@ internal static partial class MetadataFacts
                 facts.Note($"{file.File}: {line}.");
                 continue;
             }
+            if (end >= 0 && line[..end] is AddressRange or Pseudocode)
+                continue;
             if (end < 0 || !Labels.TryGetValue(line[..end], out var label))
             {
                 facts.NoteLine(file, "lines of an unknown form were not read", number);

@@ -187,6 +187,7 @@ public sealed partial class TrafficRedactor
         Name = RedactName(function.Name),
         Callers = [.. function.Callers.Select(RedactName)],
         Callees = [.. function.Callees.Select(RedactName)],
+        HandedOverBy = function.HandedOverBy?.Select(RedactName).ToList(),
         ReferencedStrings = Known(RedactNamed(function.ReferencedStrings, function.Pseudocode)),
         Pseudocode = Known(function.Pseudocode),
         FullName = function.FullName is null ? null : RedactName(function.FullName),

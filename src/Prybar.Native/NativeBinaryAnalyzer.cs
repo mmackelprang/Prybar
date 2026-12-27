@@ -78,6 +78,12 @@ public static class NativeBinaryAnalyzer
     /// <summary>The limitation of a file for which no engine is needed. It states what was checked, not more.</summary>
     public const string NoCode = "No section or segment of this file is marked as code and it has no entry point, so there are no functions to recover. Code inside resources or data was not looked for.";
 
+    /// <summary>
+    /// The beginning of the limitation about code that is missing among the functions. Their count follows in brackets, and
+    /// after a colon what the pseudocode shows. It is stored in knowledge and looked for later, so do not reword it.
+    /// </summary>
+    public const string WithoutFunction = "The program hands over addresses that look like code, but where no function was found";
+
     // Part of a text that is stored in knowledge and compared later; do not reword. The CLI looks for it too.
     internal const string TablesNotRead = "import and export tables were not read";
 
@@ -256,6 +262,7 @@ public static class NativeBinaryAnalyzer
             StringCount = strings.Count,
             Functions = run.Functions,
             FunctionTotal = run.FunctionTotal,
+            AddressesWithoutFunction = run.AddressesWithoutFunction,
             DebugFile = run.DebugFile ?? (detection.Format == BinaryFormat.Pe ? new DebugFileInfo(string.Empty, DebugFileState.NotRecorded, null) : null),
             Providers = providers,
             Evidence = evidence,

@@ -343,6 +343,26 @@ public sealed class NativeGeneratorTests
     }
 
     [Fact]
+    public void Prompt_puts_own_functions_first_and_counts_library_functions()
+    {
+        const string text = "Close every valve of the panel now";
+        var binary = Binary(functions:
+        [
+            Function("LongUnknown", new string('u', 400), text, text + "!", text + "?") with { Origin = CodeOrigin.Unknown },
+            Function("Send", "send();") with { Origin = CodeOrigin.Own },
+            Function("Library", new string('l', 400), "Library text of the runtime") with { Origin = CodeOrigin.Library },
+            Function("OwnWithoutCode") with { Origin = CodeOrigin.Own },
+            Function("LibraryWithoutCode") with { Origin = CodeOrigin.Library },
+        ]);
+
+        var prompt = NativePromptSection.Generate(new NativeKnowledge { Binaries = [binary] });
+
+        prompt.IndexOf("function: Send", StringComparison.Ordinal).Should().BePositive().And.BeLessThan(prompt.IndexOf("function: LongUnknown", StringComparison.Ordinal));
+        prompt.Should().Contain("OwnWithoutCode at").And.NotContain("function: Library").And.NotContain("LibraryWithoutCode").And.NotContain("Library text")
+            .And.Contain("- 2 of 5 functions, which are library code");
+    }
+
+    [Fact]
     public void Prompt_names_functions_without_pseudocode_and_counts_what_filters_drop()
     {
         var functions = Enumerable.Range(0, 50).Select(i => Function($"named_{i:00}", null, "SECRETMODE" + i, "/etc/vendor.conf")).ToArray();

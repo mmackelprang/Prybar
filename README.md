@@ -70,7 +70,7 @@ prybar doctor                                          # is zword / Ghidra / jad
 prybar native analyze --project my-device              # auto-discovers lib/<abi>/*.so from the decompiled APK
 prybar native analyze --project my-app --binary ./app.exe --decompile   # explicit binaries, with pseudocode
 prybar native analyze --project my-app --app "C:/Program Files/Vendor App" --decompile   # a whole application folder
-prybar native analyze --project my-app --program D:/tools/ShopFill.exe   # one .NET program in a folder with others
+prybar native analyze --project my-app --program D:/tools/ShopFill.exe   # one program (.NET, C or C++) in a folder with others
 prybar export native-report --project my-app           # a readable document about the application
 prybar native search  --project my-device --query frequency
 prybar native function --project my-device --name Java_com_vendor_radio_NativeBridge_setFrequency
@@ -87,7 +87,7 @@ Prybar installs none of these tools, and the target binary is never run or chang
 
 `prybar explore --projects .prybar-projects` shows the results in the Native tab. It needs no capture database. The [desktop walkthrough](docs/user-guide.md#use-case-5-documenting-a-windows-application) goes through all steps.
 
-### Specification of an old program (.NET)
+### Specification of an old program (.NET, C or C++)
 
 ```bash
 prybar project create --name shop-fill --url file://shop-fill --target-type desktop
@@ -99,7 +99,7 @@ prybar spec answer QUE-1 "I start it every morning." --project shop-fill
 prybar export spec    --project shop-fill       # prd.md, design.md, test-plan.md, questions.md
 ```
 
-For a program whose source is lost, and that you want to understand or build again. Two agents do the reading: one writes, the other tries to prove it wrong. Prybar checks that every quote exists, and never runs the program. See the [walkthrough](docs/user-guide.md#use-case-6-writing-a-prd-and-design-document-for-an-old-program).
+For a program whose source is lost, and that you want to understand or build again. Two agents do the reading: one writes, the other tries to prove it wrong. Prybar checks that every quote exists, and never runs the program. A .NET program needs ilspycmd. One in C or C++ needs Ghidra or zword, and its debug file (PDB) helps most; see [Programs in C and C++](docs/user-guide.md#programs-in-c-and-c). See also the [walkthrough](docs/user-guide.md#use-case-6-writing-a-prd-and-design-document-for-an-old-program).
 
 ### Agent-driven investigation
 
@@ -121,7 +121,7 @@ See **[docs/user-guide.md](docs/user-guide.md)** for comprehensive step-by-step 
 - **Android APK analysis** — jadx decompilation, endpoint extraction, auth pattern detection, manifest permissions, network security config (cert pinning), network data flow tracing (Cronet support)
 - **Native binary analysis** — ELF/PE/Mach-O identification, ELF import/export tables, JNI bridge decoding (`Java_*` → `class.method`), URL and BLE UUID literals, library fingerprints (OpenSSL, protobuf, Flutter, ...), PE/Mach-O import and export tables through zword, functions and pseudocode through an optional zword or Ghidra engine, with a content-addressed cache
 - **Application inventory**: `prybar native analyze --app <folder>` lists every file of a desktop application as native, .NET, Electron, Android or other and gives each to the right analyzer: types, P/Invoke calls, HTTP calls and C# source of .NET files, and addresses and HTTP calls in the JavaScript of Electron applications. It names the analyzer of each file, or the reason why none read it
-- **Specification of a program**: `prybar spec` and `prybar export spec` turn one .NET program into a PRD, a design document, a test plan and questions to its owner. Each statement names its evidence and says how certain it is, and answers of the owner are kept when the program changes
+- **Specification of a program**: `prybar spec` and `prybar export spec` turn one Windows program (.NET, C or C++) into a PRD, a design document, a test plan and questions to its owner. Each statement names its evidence and says how certain it is, and answers of the owner are kept when the program changes
 - **Evidence contract** — findings carry `observation | derivation | inference | unknown`, provider, artifact SHA-256, location, confidence and limitations; open questions are tracked in `knowledge/unknowns.json`
 - **Environment check** — `prybar doctor [--json]` probes jadx, apktool, Java, Node, Playwright, zword, ilspycmd and Ghidra and lists which capabilities each unlocks
 - **BLE device analysis** — service/characteristic UUID discovery from decompiled source, L2CAP dynamic channel parsing for non-GATT devices, BLE data flow tracing (characteristic to UI mapping), HCI snoop log import for runtime correlation

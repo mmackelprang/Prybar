@@ -3,7 +3,7 @@ using Prybar.Core.Models;
 
 namespace Prybar.Specification;
 
-public enum FactKind { Table, Procedure, SqlText, Argument, Message, Failure, Step, Setting, Metadata, Reference, NativeCall, Address, Platform, Code }
+public enum FactKind { Table, Procedure, SqlText, Argument, Message, Failure, Step, Setting, Metadata, Reference, NativeCall, Address, Platform, Code, SystemCall, Text }
 
 public enum EntryKind { Feature, Requirement, Design, Test, Question }
 
@@ -105,7 +105,7 @@ public sealed record SpecEntry
     public int Importance { get; init; } = 3;
 }
 
-/// <summary>Why a fact is gone although its program is the same.</summary>
+/// <summary>Why a fact is gone, when the reason is not that the program changed.</summary>
 public enum GoneReason
 {
     /// <summary>Prybar, or the program that writes the C# source, reads the same file in another way now.</summary>
@@ -113,11 +113,28 @@ public enum GoneReason
 
     /// <summary>An agent added the fact and left it out later.</summary>
     LeftOut,
+
+    /// <summary>The engine gave no pseudocode of the function any more, so nobody could look. The program can also be another one.</summary>
+    NoPseudocode,
+
+    /// <summary>Another engine wrote the pseudocode, the analysis stopped at a lower limit, or a debug file came or went, so nobody could look for it.</summary>
+    OtherAnalysis,
 }
 
-/// <summary>An entry that may no longer be true, because code behind it changed.</summary>
+/// <summary>What a new build changed behind entries.</summary>
+public enum ChangedBehind
+{
+    /// <summary>Code, or something that could not be compared.</summary>
+    Code,
+
+    /// <summary>Only menus, dialogs, shortcut keys and texts.</summary>
+    Resources,
+    Both,
+}
+
+/// <summary>An entry that may no longer be true, because something behind it changed.</summary>
 /// <param name="Id">The entry.</param>
-/// <param name="Members">The types and members that changed; empty when the earlier code could not be compared.</param>
+/// <param name="Members">The types, members, menus and so on that changed; empty when the earlier code could not be compared.</param>
 /// <param name="Since">When this was found. What the owner says later does not end it.</param>
 /// <param name="IsSentAgain">A draft had the entry since then. It stays here only because the owner spoke about it before.</param>
 public sealed record EntryReview(
@@ -126,6 +143,12 @@ public sealed record EntryReview(
     [property: JsonRequired] DateTimeOffset Since,
     bool IsSentAgain = false)
 {
+    /// <summary>Another engine wrote the pseudocode, so nothing could be compared; null when that is not the reason.</summary>
+    public bool? IsOtherEngine { get; init; }
+
+    /// <summary>The menus, dialogs, shortcut keys and texts among <see cref="Members"/>; null when there are none.</summary>
+    public IReadOnlyList<string>? Resources { get; init; }
+
     /// <summary>Members that did not change in the last build, but in an earlier one, and when that was found; null when there are none.</summary>
     public IReadOnlyDictionary<string, DateTimeOffset>? Earlier { get; init; }
 
@@ -143,6 +166,24 @@ public sealed record BuildChanges(
     /// <inheritdoc cref="CodeChanges.IsNotCompared"/>
     public bool IsNotCompared { get; init; }
 
+    /// <summary>Another engine wrote the pseudocode of the new build; null when that is not so.</summary>
+    public bool? IsOtherEngine { get; init; }
+
+    /// <summary>What the comparison of a native program cannot see, in one sentence; null when none was compared.</summary>
+    public string? Limit { get; init; }
+
+    /// <summary>Functions that call one of several functions with the same code, when nothing tells whether it is still the same one; null when there are none.</summary>
+    public IReadOnlyList<UnsureCall>? Unsure { get; init; }
+
+    /// <summary>Functions of which the code is still there, when nothing tells whether it is the same function; null when there are none. Those without entries are only counted.</summary>
+    public IReadOnlyList<UnsureCall>? Uncertain { get; init; }
+
+    /// <summary>The functions of native programs among <see cref="Changed"/>; null when there are none.</summary>
+    public IReadOnlyList<string>? ChangedFunctions { get; init; }
+
+    /// <summary>The menus, dialogs, shortcut keys and texts among <see cref="Changed"/>; null when there are none.</summary>
+    public IReadOnlyList<string>? ChangedResources { get; init; }
+
     /// <summary>Entries on code that did not change and calls methods that did. They can still be true, so this is only a hint.</summary>
     public IReadOnlyList<CallsChanged> Perhaps { get; init; } = [];
 }
@@ -150,6 +191,10 @@ public sealed record BuildChanges(
 /// <param name="Id">The entry.</param>
 /// <param name="Members">The changed methods that the code behind it calls.</param>
 public sealed record CallsChanged([property: JsonRequired] string Id, [property: JsonRequired] IReadOnlyList<string> Members);
+
+/// <param name="Function">The function.</param>
+/// <param name="Entries">The entries with facts in it.</param>
+public sealed record UnsureCall([property: JsonRequired] string Function, [property: JsonRequired] IReadOnlyList<string> Entries);
 
 /// <summary>The content of <c>spec/spec.json</c>. It is output; what the owner says is in <see cref="OwnerAnswers"/>.</summary>
 public sealed record AppSpec
@@ -168,7 +213,7 @@ public sealed record AppSpec
     /// <summary>Ids of facts and entries that are gone.</summary>
     public IReadOnlyList<string> Retired { get; init; } = [];
 
-    /// <summary>Facts that are gone although the file that they were read from is the same, so that nobody is told that the program changed.</summary>
+    /// <summary>Facts that are gone for another reason than a change of the program, so that nobody is told that it changed.</summary>
     public IReadOnlyDictionary<string, GoneReason> GoneWithoutChange { get; init; } = new Dictionary<string, GoneReason>();
 
     /// <summary>Entries with facts in code that a new build changed. Each stays here until somebody looked at it again.</summary>

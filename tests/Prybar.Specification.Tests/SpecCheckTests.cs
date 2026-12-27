@@ -341,4 +341,21 @@ public sealed class SpecCheckTests : IDisposable
 
     [Fact]
     public Task Without_entries_only_that_is_said() => AssertOneAsync(_folder.Spec with { Entries = [] }, "entries", "there are no entries yet");
+
+    [Theory]
+    [InlineData(ProgramCopy, "Report(\"Orders filled.\");", 9, false)]
+    [InlineData("pseudocode/ValvePanel/main.c", "printf(\"Orders filled.\");", 6, true)]
+    public async Task Message_from_pseudocode_is_no_observation(string file, string quote, int line, bool isError)
+    {
+        var spec = _folder.Replace("pseudocode/ValvePanel/main.c", "// function: main\n\nvoid main(void)\n\n{\n  printf(\"Orders filled.\");\n}");
+        spec = spec with { Facts = [.. spec.Facts, Fact("F-4", FactKind.Message, quote, line, file) with { Value = "Orders filled." }, Fact("F-5", FactKind.Setting, quote, line, file, EvidenceKind.Observation)] };
+
+        foreach (var basedOn in (string[][])[["F-4"], ["F-4", "F-5"]])
+        {
+            var problems = await CheckAsync(SpecFolder.With(spec, "REQ-1", e => e with { Certainty = Certainty.Observed, BasedOn = basedOn }));
+
+            problems.Where(p => p.IsError).Select(p => p.Id).Should().Equal(isError ? ["REQ-1"] : []);
+            problems.Where(p => p.IsError).Should().OnlyContain(p => p.Message.Contains("no fact in basedOn is an observation"));
+        }
+    }
 }

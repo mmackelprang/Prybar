@@ -1,4 +1,5 @@
 using System.Text.RegularExpressions;
+using Prybar.Export.Generators;
 using Prybar.Specification.Facts;
 
 namespace Prybar.Specification.Documents;
@@ -46,14 +47,30 @@ public static partial class TestPlanDocument
     private static List<string> Changes(DocumentParts parts)
     {
         var facts = parts.Facts(FactKind.Code).Concat(parts.Facts(FactKind.NativeCall)).ToList();
+        var calls = parts.Facts(FactKind.SystemCall).ToList();
         return [.. new (string What, List<SpecFact> Facts)[]
         {
-            ("files", facts.FindAll(f => Files().IsMatch(f.Quote))),
-            ("the registry", facts.FindAll(f => Registry().IsMatch(f.Quote))),
-            ("other programs", facts.FindAll(f => Programs().IsMatch(f.Quote))),
-            ("other computers", [.. facts.Where(f => Network().IsMatch(f.Quote)), .. parts.Facts(FactKind.Address)]),
+            ("files", [.. facts.Where(f => Files().IsMatch(OfFiles(f.Quote))), .. calls.Where(f => !DesignDocument.IsOnHandle(f) && AreaOf(f) is not (SystemArea.Pipe or SystemArea.Device) && (Files().IsMatch(f.Value) || WrittenFiles().IsMatch(f.Value)))]),
+            ("a file, pipe or device that it writes to", calls.FindAll(f => DesignDocument.IsOnHandle(f) && f.Value.StartsWith("Write", StringComparison.Ordinal))),
+            ("the registry", [.. facts.Where(f => Registry().IsMatch(f.Quote)), .. calls.Where(f => Registry().IsMatch(f.Value))]),
+            ("other programs", [.. facts.Where(f => Programs().IsMatch(f.Quote)), .. calls.Where(f => Programs().IsMatch(f.Value) || AreaOf(f) is SystemArea.Process or SystemArea.Pipe)]),
+            ("services of Windows", calls.FindAll(f => AreaOf(f) == SystemArea.Service)),
+            ("devices", calls.FindAll(f => AreaOf(f) == SystemArea.Device)),
+            ("other computers", [.. facts.Where(f => Network().IsMatch(f.Quote)), .. parts.Facts(FactKind.Address), .. calls.Where(f => AreaOf(f) is SystemArea.Network or SystemArea.Database)]),
         }.Where(c => c.Facts.Count > 0).Select(c => $"{c.What} ({parts.Cite(c.Facts)})")];
+
+        // In a native program, WriteFile is no sign of a file: it writes to pipes and devices too.
+        string OfFiles(string quote) => parts.Native is null ? quote : quote.Replace("WriteFile", "", StringComparison.Ordinal);
     }
+
+    private static SystemArea? AreaOf(SpecFact call) => DesignDocument.AreaOf(call);
+
+    /// <summary>
+    /// A file that is opened for writing (GENERIC_WRITE or GENERIC_ALL) or made when it is not there, by Windows or the C
+    /// library, and an .ini file that is written.
+    /// </summary>
+    [GeneratedRegex(@"^(?:_?w?fopen\(.*mode = ""(?:[wa]|r[bt]?\+)|WritePrivateProfile|CreateFile[AW]?\(.*(?:dwDesiredAccess = 0x(?:[4-7C-F]0|10)000000\b|dwCreationDisposition = [1245]\b))", RegexOptions.CultureInvariant)]
+    private static partial Regex WrittenFiles();
 
     [GeneratedRegex(@"\b(File|Directory)\.(Delete|Write|Append|Move|Copy|Create|Replace)|\bStreamWriter\b|\b(DeleteFile|WriteFile|MoveFile|CopyFile|CreateDirectory|RemoveDirectory)", RegexOptions.CultureInvariant)]
     private static partial Regex Files();
@@ -130,6 +147,7 @@ public static partial class TestPlanDocument
         else
         {
             parts.Paragraph(parts.Drafted(test));
+            parts.Note(test);
         }
         parts.List([
             $"**What it shows:** {parts.Text(test.OriginalText ?? test.Entry.Text)}",

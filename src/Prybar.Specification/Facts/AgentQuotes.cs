@@ -3,6 +3,7 @@ using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Text;
+using Prybar.Native;
 
 namespace Prybar.Specification.Facts;
 
@@ -10,7 +11,9 @@ namespace Prybar.Specification.Facts;
 /// <param name="copies">The new copies with their text.</param>
 /// <param name="source">Those of them that are C# source.</param>
 /// <param name="earlier">The text of the copies from which the facts were taken, by their path. Those that are not there any more or were changed are missing.</param>
-internal sealed partial class AgentQuotes(IReadOnlyList<(EvidenceFile File, string Text)> copies, IReadOnlyList<CSharpFile> source, IReadOnlyDictionary<string, string> earlier)
+/// <param name="pseudocode">Those of the new copies that are pseudocode; without them, facts from pseudocode are not found.</param>
+/// <param name="builds">The functions of both builds of a native program.</param>
+internal sealed partial class AgentQuotes(IReadOnlyList<(EvidenceFile File, string Text)> copies, IReadOnlyList<CSharpFile> source, IReadOnlyDictionary<string, string> earlier, IReadOnlyList<PseudocodeFile>? pseudocode = null, NativeBuilds? builds = null)
 {
     /// <summary>A type or member with the lines that it has, counted from 1.</summary>
     /// <param name="Text">The file.</param>
@@ -41,6 +44,7 @@ internal sealed partial class AgentQuotes(IReadOnlyList<(EvidenceFile File, stri
 
     private readonly Dictionary<string, QuotedText> _files = TextsOf(copies, source);
     private readonly Dictionary<string, Dictionary<string, List<Part>>> _earlierMembers = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, (PseudocodeFile Before, RewrittenCode Code)> _rewritten = new(StringComparer.Ordinal);
     private Dictionary<string, List<Part>>? _members;
 
     /// <summary>Returns the fact with its new place, or null when its quote is not in the same member any more.</summary>
@@ -49,6 +53,8 @@ internal sealed partial class AgentQuotes(IReadOnlyList<(EvidenceFile File, stri
         var quote = CitedFile.LinesOf(fact.Quote);
         if (quote is [""])
             return null;
+        if (PseudocodeFile.IsOne(fact.File))
+            return InFunction(fact, quote);
         var same = _files.GetValueOrDefault(fact.File);
         var before = earlier.GetValueOrDefault(fact.File);
         var isSource = fact.File.StartsWith(EvidenceCopies.SourceCopies, StringComparison.Ordinal);
@@ -96,6 +102,55 @@ internal sealed partial class AgentQuotes(IReadOnlyList<(EvidenceFile File, stri
         foreach (var (text, line) in places.OrderBy(p => p.Text.File.File != fact.File).ThenBy(p => p.Text.File.File, StringComparer.Ordinal).ThenBy(p => Math.Abs((long)p.Line - fact.Line)).ThenBy(p => p.Line))
             return At(fact, text, line);
         return null;
+    }
+
+    /// <summary>
+    /// Looks in the function with the name of the subject. A name that the engine made from an address means nothing in
+    /// another build, so the quote of such a function has to be in exactly one place of the program.
+    /// </summary>
+    private SpecFact? InFunction(SpecFact fact, string[] quote)
+    {
+        if (builds?.PartWith(fact.File) is { } part)
+            return part.FindAgain(fact, quote);
+        var before = earlier.GetValueOrDefault(fact.File);
+        var functions = (pseudocode ?? []).Where(f => f.Evidence.File.StartsWith(fact.File[..(fact.File.LastIndexOf('/') + 1)], StringComparison.Ordinal)).ToList();
+        // Without the earlier copy, nothing tells what an address in the quote meant.
+        if (functions.Count > 0 && functions[0].Evidence.BinarySha256 != fact.Sha256 && builds?.HoldsAddress(functions[0].Evidence, fact.Quote) == true)
+            return null;
+        var named = functions.FindAll(f => f.Function == fact.Subject);
+        // The program or this function did not change.
+        if (named.Find(f => f.Evidence.File == fact.File && (f.Text == before || f.Evidence.BinarySha256 == fact.Sha256)) is { } same && Nearest(fact, PlacesIn(same)) is { } unchanged)
+            return unchanged;
+        // The program is the same, and only its pseudocode was written in another way.
+        if (before is not null && named.Find(f => f.Evidence.File == fact.File && f.Evidence.BinarySha256 == fact.Sha256) is { } rewritten)
+            return InRewritten(fact, quote, before, rewritten);
+
+        var old = before is null ? null : PseudocodeFile.Parse(new EvidenceFile(fact.File, "", "", "", "", []), before);
+        if (old is not null ? old.IsGeneratedName : named.Exists(f => f.IsGeneratedName) || EngineNames.IsMadeUp(fact.Subject))
+        {
+            return functions.SelectMany(f => PlacesIn(f).Select(p => (File: f, p.Text, p.Line))).Take(2).ToList() is [var only]
+                ? At(fact, only.Text, only.Line) with { Subject = only.File.Function } : null;
+        }
+        // Of several functions with this name, the one with the same parameters counts, as far as that is known.
+        if (old?.Signature is { } signature && named.FindAll(f => f.Signature == signature) is { Count: > 0 } sameParameters)
+            named = sameParameters;
+        return named.FindAll(f => PlacesIn(f).Any()) is [var function] ? Nearest(fact, PlacesIn(function)) : null;
+
+        IEnumerable<(QuotedText Text, int Line)> PlacesIn(PseudocodeFile file) =>
+            file.LinesWith(quote).Where(l => file.Says(l, l + quote.Length - 1)).Select(l => (_files[file.Evidence.File], l));
+    }
+
+    private SpecFact? InRewritten(SpecFact fact, string[] quote, string before, PseudocodeFile now)
+    {
+        if (!_rewritten.TryGetValue(fact.File, out var known))
+        {
+            var old = PseudocodeFile.Parse(new EvidenceFile(fact.File, "", "", "", "", []), before);
+            _rewritten[fact.File] = known = (old, new RewrittenCode(old, now));
+        }
+        if (known.Before.LinesWith(quote).Select(l => (int?)l).MinBy(l => Math.Abs((long)l!.Value - fact.Line)) is not { } line || known.Code.PlaceOf(line, quote.Length) is not var (first, last)
+            || now.Evidence.ChangedLines.Any(l => l >= first && l <= last))
+            return null;
+        return At(fact, _files[fact.File], first) with { Quote = string.Join('\n', now.Text.Split('\n')[(first - 1)..last].Select(l => l.Trim())) };
     }
 
     private (SpecFact? Found, bool HasMember) InMember(SpecFact fact, string[] quote, string? before)

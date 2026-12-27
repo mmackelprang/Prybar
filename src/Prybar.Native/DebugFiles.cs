@@ -144,6 +144,32 @@ public static class DebugFiles
         }
     }
 
+    /// <summary>
+    /// Where the debug file of a program is now, in words, for a person who wants to take it away. The stored folder is given
+    /// without the name of a user. Empty when it is at none of these places; null when that cannot be said.
+    /// </summary>
+    /// <param name="programPath">The program, or a copy of it.</param>
+    /// <param name="sourceFolder">The folder it came from; null when that is not known.</param>
+    public static IReadOnlyList<string>? PlacesOf(string programPath, string? sourceFolder)
+    {
+        if (sourceFolder is null || RecordedPath(programPath) is not { } recorded || NameOf(recorded) is not { } name)
+            return null;
+        try
+        {
+            var (beside, stored) = (PlainFile(Path.Combine(sourceFolder, name)), InRecordedFolder(recorded, name, FixedDrive));
+            return
+            [
+                .. beside is null ? (string[])[] : ["beside the program"],
+                .. stored is null || stored.FullName.Equals(beside?.FullName, StringComparison.OrdinalIgnoreCase) ? (string[])[]
+                    : [$"in the folder whose path is stored in the program ({DotNet.UserFolders.WithoutNames(recorded, DotNet.ProgramBuild.User)})"],
+            ];
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+    }
+
     /// <summary>A pipe or a device has no length either, and opening one could wait forever.</summary>
     internal static bool HasContent(FileInfo file) => file.Exists && file.Length > 0;
 

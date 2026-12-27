@@ -52,9 +52,18 @@ public sealed record NativeKnowledge
 
     private static readonly string[] NativeSources = ["elf-reader", "format-detector", "strings", "decompiler", "zword", "ghidra", .. AppSources];
 
+    /// <summary>The limitation of results of zword. The copies for a specification have the calls all the same, read from the pseudocode.</summary>
+    public const string CallsNotStored = "Callers and callees are not stored for zword; `prybar native function` asks for one function. Referenced strings come from the pseudocode and can be incomplete.";
+
     /// <summary>Questions about files that no analyzer read. Their context starts with <see cref="InventoryContext"/>.</summary>
     public const string InventorySource = "app-inventory";
     public const string InventoryContext = "app-file:";
+
+    /// <summary>How the id begins of a question about files that a program needs and that were not found.</summary>
+    public const string MissingReferencesId = "missing-references-";
+
+    /// <summary>The same for a file with the name of a native program that can hold its settings.</summary>
+    public const string SettingsLikeId = "settings-like-";
 
     public static bool Exists(string knowledgeDirectory) =>
         File.Exists(Path.Combine(knowledgeDirectory, BinariesFile)) || File.Exists(Path.Combine(knowledgeDirectory, InventoryFile));

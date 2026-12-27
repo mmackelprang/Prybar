@@ -39,9 +39,9 @@ internal static partial class SpecCommand
 
     private static SelfStoppingCommand CreateFactsCmd(IServiceProvider services)
     {
-        var factsCmd = new SelfStoppingCommand("facts", "Read facts from the results of 'prybar native analyze --program' into spec/spec.json, and copy the source and settings to spec/evidence with credentials hidden. Facts that did not change keep their ids");
+        var factsCmd = new SelfStoppingCommand("facts", "Read facts from the results of 'prybar native analyze --program' into spec/spec.json, and copy the source or pseudocode and the settings to spec/evidence with credentials hidden. Facts that did not change keep their ids");
         var projectOption = new Option<string>("--project") { Description = "Project name", Required = true };
-        var acceptMissingOption = new Option<bool>("--accept-missing") { Description = "Go on when an assembly has no C# source any more, and give up the facts from its code with their ids" };
+        var acceptMissingOption = new Option<bool>("--accept-missing") { Description = "Go on when an assembly has no C# source any more, or a native file no pseudocode, or when another engine, a lower --max-functions or a debug file changed its pseudocode, and give up the facts from its code with their ids" };
         factsCmd.Add(projectOption);
         factsCmd.Add(acceptMissingOption);
 
@@ -99,7 +99,11 @@ internal static partial class SpecCommand
                 yield return string.Create(CultureInfo.InvariantCulture, $"  {count,6}  {FactNames.Of(kind)}{(left == 0 ? string.Empty : $" ({left} gone)")}");
         }
 
-        if (gone.Count(f => spec.GoneWithoutChange.ContainsKey(f.Id)) is > 0 and var unchanged)
+        if (gone.Count(f => spec.GoneWithoutChange.GetValueOrDefault(f.Id, GoneReason.LeftOut) == GoneReason.NoPseudocode) is > 0 and var unread)
+            yield return $"Of those that are gone, {unread} {(unread == 1 ? "is" : "are")} from functions of which the engine gave no pseudocode this time. That says nothing about the program.";
+        if (gone.Count(f => spec.GoneWithoutChange.GetValueOrDefault(f.Id, GoneReason.LeftOut) == GoneReason.OtherAnalysis) is > 0 and var other)
+            yield return $"Of those that are gone, {other} {(other == 1 ? "is" : "are")} from pseudocode that was made in another way this time: by another engine, with a lower --max-functions, or with or without a debug file. That says nothing about the program.";
+        if (gone.Count(f => spec.GoneWithoutChange.GetValueOrDefault(f.Id, GoneReason.LeftOut) == GoneReason.ReadDifferently) is > 0 and var unchanged)
             yield return $"Of those that are gone, {unchanged} {(unchanged == 1 ? "is" : "are")} from files that did not change: Prybar reads them differently now.";
 
         if (result.HasEarlier)
@@ -108,15 +112,30 @@ internal static partial class SpecCommand
             {
                 if (!result.IsNewBuild)
                     yield return $"The program is the same as in the last run. This is what the last new build changed, found on {Date(code.At)}:";
-                foreach (var line in ShownList("The code of these types and members changed:", code.Changed).Concat(ShownList("These are new:", code.Added)).Concat(ShownList("These are gone:", code.Removed)))
+                // A native program can have libraries for .NET.
+                var functions = code.ChangedFunctions ?? [];
+                foreach (var line in ShownList("The code of these types and members changed:", [.. code.Changed.Except(functions.Concat(code.ChangedResources ?? []), StringComparer.Ordinal)])
+                    .Concat(ShownList("The code of these functions changed. The engine can write unchanged code in another way, so a function can be here without a real change, library functions above all:", functions)).Concat(ShownList("These menus, dialogs, shortcut keys and texts changed:", code.ChangedResources ?? [])).Concat(ShownList("These are new:", code.Added)).Concat(ShownList("These are gone:", code.Removed)))
                     yield return line;
+                static IReadOnlyList<string> WithEntries(IReadOnlyList<UnsureCall>? found) => [.. (found ?? []).Select(u => u.Function + (u.Entries.Count == 0 ? "" : $" ({string.Join(", ", u.Entries)})"))];
+                foreach (var line in ShownList("The code of these functions is still in the program, but Prybar cannot tell whether it is the same function or another one with equal code. Facts of an agent from there were given up where that matters, and entries on other facts from there are to be sent again:", WithEntries(code.Uncertain))
+                    .Concat(ShownList("These functions call a function that has exact copies in the program. Prybar cannot tell whether they still call the same copy. Look at them if the call matters.", WithEntries(code.Unsure))))
+                    yield return line;
+                if (code.Limit is { } limit)
+                {
+                    if (functions.Count + code.Added.Count + code.Removed.Count == 0)
+                        yield return "No function was found that changed.";
+                    yield return Safe("text", limit);
+                }
             }
-            if (result.LastBuild is { IsNotCompared: true })
+            if (result.LastBuild is { IsOtherEngine: true })
+                yield return "The program changed, and another engine wrote its pseudocode than before. The two cannot be compared, so not everything that changed in its code is named here. Analyze the program with the engine of the earlier run to compare them.";
+            else if (result.LastBuild is { IsNotCompared: true })
                 yield return "The program changed, but the copies of the earlier one are missing or were changed. So not everything that changed in its code is named here.";
             foreach (var line in ShownList("These facts are new. Look whether a statement is not true any more because of one of them:", [.. added.Select(f => $"{f.Id}: {FactNames.Of(f.Kind)}, {f.Subject}")]))
                 yield return line;
         }
-        foreach (var line in ShownList("These entries may no longer be true, because the code behind them changed. Send each one again in a draft, also when it did not change:", [.. result.Review.Select(r => $"{r.Id}: {(r.Members.Count == 0 ? "what changed is not known" : string.Join(", ", r.Members))}")]))
+        foreach (var line in ShownList($"These entries may no longer be true, because the {BehindThem(EntryReviews.BehindOf(result.Review))} behind them changed{(result.Review.Any(EntryReviews.HasNotCompared) ? ", or could not be compared" : "")}. Send each one again in a draft, also when it did not change:", [.. result.Review.Select(r => $"{r.Id}: {(r.Members.Count == 0 ? "what changed is not known" : string.Join(", ", r.Members))}")]))
             yield return line;
 
         foreach (var line in ShownList("Perhaps these are not true any more either. The code behind them is the same, but it calls something that changed. Look whether that matters to them:", [.. (result.LastBuild?.Perhaps ?? []).Select(p => $"{p.Id}: {string.Join(", ", p.Members)}")]))

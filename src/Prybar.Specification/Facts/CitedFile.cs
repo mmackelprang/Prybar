@@ -8,9 +8,13 @@ internal sealed class CitedFile(EvidenceFile file, string text)
 {
     public const int MaxQuote = 2000;
     private const string SaysNothing = "this proves nothing: it is only a comment, a using, a brace, a piece of a statement, or a key without its value. Quote the whole statement or setting; if that is not enough, add the condition or line before it.";
+    private const string SaysNothingInPseudocode = "this proves nothing: it is only a comment, a line of the head, a brace, a label, a declaration without a value, or a piece of a statement. Quote the whole statement with all of its lines; if that is not enough, add the condition or line before it.";
+
+    private const string HoldsPiece = "its first or last line is only a piece of a statement. Quote the whole statement with all of its lines, or leave it out.";
 
     private readonly QuotedText _lines = new(file, text, null);
     private readonly HashSet<int> _changed = [.. file.ChangedLines];
+    private readonly PseudocodeFile? _pseudocode = PseudocodeFile.IsOne(file.File) ? PseudocodeFile.Parse(file, text) : null;
     private CSharpFile? _source;
     private QuotedText? _tokens;
     private string? _withoutComments;
@@ -26,16 +30,18 @@ internal sealed class CitedFile(EvidenceFile file, string text)
     public (SpecFact? Fact, string Property, string Problem) Place(SpecFact fact)
     {
         var quote = LinesOf(fact.Quote);
+        if (_pseudocode is null && file.File.StartsWith(EvidenceCopies.PseudocodeFolder, StringComparison.Ordinal))
+            return (null, "file", $"{file.File} only names functions and holds no code. Quote the file of a function.");
         if (ProblemOf(quote) is { } weak)
             return (null, "quote", weak);
         var tokens = Tokens();
-        var all = tokens.LinesWith(quote, 1, tokens.LineCount).ToList();
+        var all = (_pseudocode?.LinesWith(quote) ?? tokens.LinesWith(quote, 1, tokens.LineCount)).ToList();
         if (all.Count == 0)
-            return (null, "quote", $"this is not in {file.File}, compared by whole words and signs. Copy it from there exactly.");
+            return (null, "quote", $"this is not in {file.File}, compared by {(_pseudocode is null ? "whole words and signs. Copy it" : "whole lines. Copy all of its lines")} from there exactly.");
         // The same words can also be in a comment. A hidden line is reported below.
         var places = all.Where(l => _changed.Contains(l) || Says(tokens, l, quote)).ToList();
         if (places.Count == 0)
-            return (null, "quote", SaysNothing);
+            return (null, "quote", _pseudocode is null ? SaysNothing : all.Exists(l => _pseudocode.HoldsStatement(l, l + quote.Length - 1)) ? HoldsPiece : SaysNothingInPseudocode);
         if (places.Count > 1 && !places.Contains(fact.Line))
             return (null, "line", $"the quote is not at line {fact.Line} of {file.File}, but at lines {string.Join(", ", places.Take(10))}{(places.Count > 10 ? " and more" : "")}. Give the line that is meant.");
         var line = places.Count == 1 ? places[0] : fact.Line;
@@ -44,6 +50,8 @@ internal sealed class CitedFile(EvidenceFile file, string text)
             return (null, "quote", $"a value in line {line}{(last > line ? $" to {last}" : "")} of {file.File} is hidden, so nobody can tell what stood there. Quote other lines.");
         if (IsSource && SubjectProblem(fact.Subject, line, last) is { } subject)
             return (null, "subject", subject);
+        if (_pseudocode is not null && fact.Subject != _pseudocode.Function)
+            return (null, "subject", $"it has to be the function that holds the quote. Here that is {_pseudocode.Function}.");
         return (fact with { Quote = string.Join('\n', quote), Line = line, Sha256 = file.BinarySha256 }, "", "");
     }
 
@@ -65,7 +73,7 @@ internal sealed class CitedFile(EvidenceFile file, string text)
             : all.Length == 0 ? SaysNothing : null;
     }
 
-    private bool Says(QuotedText tokens, int line, string[] quote) => tokens.SpansIn(line, quote).Any(span =>
+    private bool Says(QuotedText tokens, int line, string[] quote) => _pseudocode?.Says(line, line + quote.Length - 1) ?? tokens.SpansIn(line, quote).Any(span =>
     {
         if (IsSource)
             return tokens.TokensIn(span) is { } found ? QuoteContent.Says(found, span) : SaysAlone(quote);

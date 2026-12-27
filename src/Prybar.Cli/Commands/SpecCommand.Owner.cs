@@ -20,7 +20,32 @@ internal static partial class SpecCommand
 {
     private const string StoredAsGiven = "Stored in spec/answers.json exactly as you gave it. Nothing is hidden in that file, so read it before you share it.";
 
-    private const string CanBeFalse = "The code behind it changed, and nobody compared the text above with it yet, so it can be false.";
+    private static string CanBeFalse(ChangedBehind behind) => $"{Changed(behind)}, and nobody compared the text above with {(behind == ChangedBehind.Both ? "them" : "it")} yet, so it can be false.";
+
+    private static string Changed(ChangedBehind behind) => behind switch
+    {
+        ChangedBehind.Resources => "What it describes changed in the program",
+        ChangedBehind.Both => "The code, menus or texts behind it changed",
+        _ => "The code behind it changed",
+    };
+
+    /// <summary>What changed behind several entries.</summary>
+    private static string BehindThem(ChangedBehind behind) => behind switch
+    {
+        ChangedBehind.Resources => "menus, dialogs, shortcut keys or texts",
+        ChangedBehind.Both => "code, menus, dialogs, shortcut keys or texts",
+        _ => "code",
+    };
+
+    /// <summary>What an agent compares an entry with.</summary>
+    private static string ToCompare(ChangedBehind behind) => behind == ChangedBehind.Code ? "code" : "program";
+
+    /// <summary>The line about an entry that nobody compared with what changed.</summary>
+    internal static string DescribeReview(EntryReview review)
+    {
+        var behind = EntryReviews.BehindOf([review]);
+        return $"  {Changed(behind)}, and nobody compared it with the changed {ToCompare(behind)} yet.";
+    }
 
     private const string NotTyped = "If this is not what you typed, put it in a file and use --file.";
 
@@ -88,7 +113,7 @@ internal static partial class SpecCommand
         var questions = all.Questions;
         if (all.NotCompared.Count > 0)
         {
-            yield return $"The code behind these changed, and nobody compared their texts with it yet, so they can be false: {Safe(redactor, string.Join(", ", all.NotCompared.Take(ShownEntries)))}{(all.NotCompared.Count > ShownEntries ? $" and {all.NotCompared.Count - ShownEntries} more" : string.Empty)}. Let the agent go first (agents/spec-writer.md), and then run this command again.";
+            yield return $"The {BehindThem(all.Behind)} behind these changed, and nobody compared their texts with it yet, so they can be false: {Safe(redactor, string.Join(", ", all.NotCompared.Take(ShownEntries)))}{(all.NotCompared.Count > ShownEntries ? $" and {all.NotCompared.Count - ShownEntries} more" : string.Empty)}. Let the agent go first (agents/spec-writer.md), and then run this command again.";
             yield return string.Empty;
         }
         if (questions.Count == 0)
@@ -153,8 +178,8 @@ internal static partial class SpecCommand
                 foreach (var line in Labelled(redactor, doubt.Said == Correction ? "As drafted: " : string.Empty, doubt.Entry.Text).Concat(Labelled(redactor, $"Your {doubt.Said}: ", doubt.Words)).Concat(Labelled(redactor, string.Empty, why)))
                     yield return line;
                 yield return doubt.Said == Correction
-                    ? $"  {(doubt.IsNotCompared ? "When the agent compared it with the code, and it" : "If it")} is still right, give the same text again: prybar spec correct {Safe(redactor, doubt.Entry.Id)} \"<what is right>\" --project {InShell(project)}"
-                    : $"  {(doubt.IsNotCompared ? "When the agent compared the text with the code, decide it again" : "Decide it again")}, also when it stays the same: prybar spec decide {Safe(redactor, doubt.Entry.Id)} <keep, change or drop> --project {InShell(project)}";
+                    ? $"  {(doubt.IsNotCompared ? $"When the agent compared it with the {ToCompare(doubt.Behind)}, and it" : "If it")} is still right, give the same text again: prybar spec correct {Safe(redactor, doubt.Entry.Id)} \"<what is right>\" --project {InShell(project)}"
+                    : $"  {(doubt.IsNotCompared ? $"When the agent compared the text with the {ToCompare(doubt.Behind)}, decide it again" : "Decide it again")}, also when it stays the same: prybar spec decide {Safe(redactor, doubt.Entry.Id)} <keep, change or drop> --project {InShell(project)}";
             }
         }
 
@@ -321,7 +346,7 @@ internal static partial class SpecCommand
             yield return $"Nothing was changed: you gave this {what} on {Date(result.Now.At)}.";
         }
         if (result.IsNotCompared)
-            yield return $"{CanBeFalse} {(what == Correction ? "Your correction stays as you gave it, and nobody compared it with the changed code either. " : "")}Let the agent go first: it compares the text (agents/spec-writer.md).{(what == Correction ? " When the code says something else than you, it asks you a question." : "")}";
+            yield return $"{CanBeFalse(result.Behind)} {(what == Correction ? $"Your correction stays as you gave it, and nobody compared it with the changed {ToCompare(result.Behind)} either. " : "")}Let the agent go first: it compares the text (agents/spec-writer.md).{(what == Correction ? $" When the {ToCompare(result.Behind)} says something else than you, it asks you a question." : "")}";
         if (result.Entry.Kind == EntryKind.Test)
             yield return "Given, when and then stay as they were drafted. Your correction does not confirm them.";
         foreach (var line in Left(result.Unfinished))
@@ -367,7 +392,7 @@ internal static partial class SpecCommand
                 yield return line;
         }
         if (result.IsNotCompared && !isTakenBack)
-            yield return $"{CanBeFalse} Your decision says what you want, and not that the text is true. Let the agent go first: it compares the text (agents/spec-writer.md). When it changes the text, you are asked again.";
+            yield return $"{CanBeFalse(result.Behind)} Your decision says what you want, and not that the text is true. Let the agent go first: it compares the text (agents/spec-writer.md). When it changes the text, you are asked again.";
         foreach (var line in Left(result.Unfinished))
             yield return line;
     }
